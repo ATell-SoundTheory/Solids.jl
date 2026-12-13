@@ -16,7 +16,7 @@ const PGA = CliffordGeometry.PGA3D
 
 export Solid, Face, PGA
 export Surface, PlaneSurface, CylinderSurface, Circle3, Coedge, surface, axis
-export box, prism, cylinder
+export box, prism, cylinder, extrude, segment2d, arc2d, circle2d
 export faces, nfaces, nvertices, nedges, plane, loops, points
 export volume, area, centroid, boundingbox, shells, nsolids, euler_characteristic, genus, check
 export transform, translate, rotate, mirror

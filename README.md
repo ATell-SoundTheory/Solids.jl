@@ -22,10 +22,28 @@ volume(part), genus(part)        # (11039.336..., 3)
 write_stl("part.stl", part)
 ```
 
+Profiles with arcs are extruded with `extrude`, and with Sketch2D.jl loaded, sketches,
+regions and closed profiles can be extruded directly:
+
+```julia
+using Solids, Sketch2D
+
+sk = Sketch2D.Sketch()
+p = [Sketch2D.point!(sk, x, y) for (x, y) in ((0, 0), (40, 0), (40, 20), (0, 20))]
+e = [Sketch2D.segment!(sk, p[i], p[mod1(i + 1, 4)]) for i in 1:4]
+Sketch2D.fillet!(sk, e[1], e[2]; radius = 5)
+Sketch2D.circle!(sk, (10, 10), 3)
+
+block = extrude(sk, 4)                     # a rounded plate with a hole
+```
+
 ## What there is
 
 - **Solids** on planes and cylinders: `box`, `cylinder`, `prism` (an extruded polygon with
-  holes), all placed by PGA3D motors, or any closed set of polygons with `Solid(polygons)`.
+  holes), `extrude` (a profile of segments and arcs with holes: arcs become rounds or
+  fillets), all placed by PGA3D motors, or any closed set of polygons with
+  `Solid(polygons)`. With Sketch2D.jl loaded (a package extension), `extrude` takes
+  sketches, regions and closed profiles.
   Edges are segments and circular arcs; faces store their `surface` (`PlaneSurface`,
   `CylinderSurface`).
 - **Booleans** `a ∪ b`, `a ∩ b`, `setdiff(a, b)`. Where two faces meet, the exact curve is
@@ -58,16 +76,16 @@ write_stl("part.stl", part)
 The tests compare volumes, surface areas and the number of solids with OpenCASCADE
 (through [Gmsh.jl](https://github.com/JuliaFEM/Gmsh.jl), a test-only dependency) for
 unions, intersections and differences of boxes and cylinders in arbitrary orientations. In
-a stress run of 2100 booleans (random placements, and grid-aligned ones full of coincident
-faces and tangencies), every result agreed with OpenCASCADE, except where OpenCASCADE
+stress runs of 2700 booleans (random placements, grid-aligned ones full of coincident
+faces and tangencies, and extruded rounded profiles), every result agreed with OpenCASCADE, except where OpenCASCADE
 itself violated `V(a ∪ b) + V(a ∩ b) = V(a) + V(b)` and the touching or zero-thickness
 cases above.
 
 ## Plan
 
 1. Planar solids with booleans and meshes.
-2. Analytic surfaces: cylinders with lines and circles (this stage); then extrusions of
-   profiles with arcs (Sketch2D), revolve, cones, spheres and tori with CGA3D
+2. Analytic surfaces: cylinders with lines and circles, extrusions of profiles with arcs
+   from Sketch2D (this stage); then revolve, cones, spheres and tori with CGA3D
    intersections (circles from plane–sphere and sphere–sphere meets), ellipses.
 3. Fillets, chamfers and shells with Lie sphere geometry in 3D: offsets as Laguerre
    transformations and Dupin cyclides as blend surfaces.

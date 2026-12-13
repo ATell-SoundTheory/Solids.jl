@@ -61,3 +61,68 @@ function cylinder(r::Real, height::Real; at::Union{Nothing,PGA.Motor} = nothing)
     at === nothing ? s : transform(s, at)
 end
 cylinder(center, r::Real, height::Real) = cylinder(r, height; at = PGA.translation(_v3(center)...))
+
+# --- extrusions of profiles with arcs ------------------------------------------------------
+
+"""
+    segment2d((x1, y1), (x2, y2))
+    arc2d((cx, cy), r, start, sweep)
+    circle2d((cx, cy), r)
+
+Pieces of a 2D profile for [`extrude`](@ref): a segment, an arc of the circle around
+`(cx, cy)` from angle `start` over `sweep` (counterclockwise if positive), or a full circle.
+"""
+segment2d(a, b) = _seg((Float64(a[1]), Float64(a[2])), (Float64(b[1]), Float64(b[2])))
+arc2d(c, r::Real, start::Real, sweep::Real) = _arcpiece((Float64(c[1]), Float64(c[2])), Float64(r), Float64(start), Float64(sweep))
+circle2d(c, r::Real) = arc2d(c, r, 0.0, 2π)
+
+"""
+    extrude(outer, height; holes = [], at = nothing) -> Solid
+
+Extrude a closed profile of segments and arcs (see [`segment2d`](@ref), [`arc2d`](@ref),
+[`circle2d`](@ref); in either orientation) with optional holes along `+z` by `height`,
+placed by the PGA3D motor `at`. Straight pieces give planar side faces, arcs give
+cylindrical ones: convex arcs become rounds, concave ones fillets.
+
+With Sketch2D.jl loaded, `extrude` also takes a `Sketch2D.Region` or a closed
+`Sketch2D.Profile` (in the sketch unit), or a whole sketch, whose regions are extruded
+together.
+"""
+function extrude(outer::AbstractVector{Piece}, height::Real; holes = Vector{Piece}[], at::Union{Nothing,PGA.Motor} = nothing)
+    height > 0 || throw(ArgumentError("height must be positive"))
+    h = Float64(height)
+    loops = [[_profileloop(collect(outer), true)]; [_profileloop(collect(l), false) for l in holes]]
+    tol = _tol([p for l in loops for q in l for p in ((q.a..., 0.0), (q.b..., h))])
+    ix = _PointIndex{V3}(1e3 * tol)
+    circles = Circle3[]
+    V(p, z) = get!(ix, (p[1], p[2], z))
+    # arcs run counterclockwise (k > 0) or clockwise about +z on the circle at height z
+    K(p, z) = sign(p.φ) * _circleid!(circles, Circle3((p.c[1], p.c[2], z), (0.0, 0.0, 1.0), p.r), 1e3 * tol)
+    ring(l, z) = [Coedge(V(p.a, z), V(p.b, z), _isarc(p) ? K(p, z) : 0) for p in l]
+    faces = Face[Face(PlaneSurface(_plane((0.0, 0.0, 1.0), (0.0, 0.0, h))), [ring(l, h) for l in loops]),
+                 Face(PlaneSurface(_plane((0.0, 0.0, -1.0), (0.0, 0.0, 0.0))), [reverse!(map(reverse, ring(l, 0.0))) for l in loops])]
+    for l in loops, p in l
+        a, b, ta, tb = V(p.a, 0.0), V(p.b, 0.0), V(p.a, h), V(p.b, h)
+        if _isarc(p)
+            # material is on the left of every loop: counterclockwise arcs bound it from outside
+            S = CylinderSurface((p.c[1], p.c[2], 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), p.r, p.φ > 0 ? 1 : -1)
+            push!(faces, Face(S, [[Coedge(a, b, K(p, 0.0)), Coedge(b, tb, 0), Coedge(tb, ta, -K(p, h)), Coedge(ta, a, 0)]]))
+        else
+            n = _cross(_sub((p.b..., 0.0), (p.a..., 0.0)), (0.0, 0.0, 1.0))
+            push!(faces, Face(PlaneSurface(_plane(n, (p.a..., 0.0))), [[Coedge(a, b, 0), Coedge(b, tb, 0), Coedge(tb, ta, 0), Coedge(ta, a, 0)]]))
+        end
+    end
+    s = Solid(ix.pts, circles, faces)
+    at === nothing ? s : transform(s, at)
+end
+
+# a closed loop of pieces, counterclockwise for the outer loop and clockwise for holes
+function _profileloop(l::Vector{Piece}, outer::Bool)
+    isempty(l) && throw(ArgumentError("empty profile"))
+    scale = maximum(p -> max(maximum(abs, p.a), maximum(abs, p.b)), l) + 1
+    for i in eachindex(l)
+        _norm(_sub(l[i].b, l[mod1(i + 1, length(l))].a)) <= 1e-7 * scale ||
+            throw(ArgumentError("the profile is not closed: pieces $i and $(mod1(i + 1, length(l))) do not meet"))
+    end
+    (_area2(l) > 0) == outer ? l : reverse!(map(_rev, l))
+end

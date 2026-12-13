@@ -1,6 +1,7 @@
 using Solids
 using Test
 import Gmsh: gmsh
+import Sketch2D
 
 const P3 = Solids.PGA
 zaxis = P3.Line(P3.Point(0, 0, 0), P3.Point(0, 0, 1))
@@ -23,16 +24,32 @@ struct Spec
 end
 
 function ours(s::Spec)
-    b = s.kind == :box ? box(s.lo, s.hi) : cylinder(s.lo, s.hi[1], s.hi[2])
-    b = rotate(b, P3.Line(P3.Point(s.p...), P3.Point((s.p .+ (0, 0, 1))...)), s.θ)
+    b = s.kind == :box ? box(s.lo, s.hi) : s.kind == :cyl ? cylinder(s.lo, s.hi[1], s.hi[2]) : rrect(s)
+    s.kind == :rrect || (b = rotate(b, P3.Line(P3.Point(s.p...), P3.Point((s.p .+ (0, 0, 1))...)), s.θ))
     b = translate(b, s.t...)
     s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
 end
 
+# a rounded rectangle extruded along z (size = (w, h, depth), corner radius p[1])
+function rrect(s::Spec)
+    (x, y, z), (w, h, d), r = s.lo, s.hi, s.p[1]
+    l = [segment2d((r, 0), (w - r, 0)), arc2d((w - r, r), r, -π / 2, π / 2), segment2d((w, r), (w, h - r)),
+         arc2d((w - r, h - r), r, 0, π / 2), segment2d((w - r, h), (r, h)), arc2d((r, h - r), r, π / 2, π / 2),
+         segment2d((0, h - r), (0, r)), arc2d((r, r), r, π, π / 2)]
+    extrude(l, d; at = P3.translation(x, y, z))
+end
+
 function occt(s::Spec)
-    tag = s.kind == :box ? gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...) :
-          gmsh.model.occ.addCylinder(s.lo..., 0, 0, s.hi[2], s.hi[1])
-    gmsh.model.occ.rotate([(3, tag)], s.p..., 0, 0, 1, s.θ)
+    tag = if s.kind == :box
+        gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...)
+    elseif s.kind == :cyl
+        gmsh.model.occ.addCylinder(s.lo..., 0, 0, s.hi[2], s.hi[1])
+    else
+        rect = gmsh.model.occ.addRectangle(s.lo..., s.hi[1], s.hi[2], -1, s.p[1])
+        out = gmsh.model.occ.extrude([(2, rect)], 0, 0, s.hi[3])
+        first(t for (d, t) in out if d == 3)
+    end
+    s.kind == :rrect || gmsh.model.occ.rotate([(3, tag)], s.p..., 0, 0, 1, s.θ)
     gmsh.model.occ.translate([(3, tag)], s.t...)
     s.φ == 0 || gmsh.model.occ.rotate([(3, tag)], 0, 0, 0, s.u..., s.φ)
     tag
@@ -182,6 +199,37 @@ end
     @test isapprox(sum(t -> Solids._dot(pts[t[1]], Solids._cross(pts[t[2]], pts[t[3]])), tris) / 6, 36 - π; rtol = 1e-3)
 end
 
+@testset "extrusions" begin
+    # a rounded rectangle: segments and quarter arcs
+    rr(w, h, r) = [segment2d((r, 0), (w - r, 0)), arc2d((w - r, r), r, -π / 2, π / 2), segment2d((w, r), (w, h - r)),
+                   arc2d((w - r, h - r), r, 0, π / 2), segment2d((w - r, h), (r, h)), arc2d((r, h - r), r, π / 2, π / 2),
+                   segment2d((0, h - r), (0, r)), arc2d((r, r), r, π, π / 2)]
+    s = extrude(rr(10, 6, 2), 3)
+    @test isvalid(s) && nfaces(s) == 10 && volume(s) ≈ (60 - (4 - π) * 4) * 3
+    @test volume(extrude(reverse(map(Solids._rev, rr(10, 6, 2))), 3)) ≈ volume(s)        # either orientation
+    tube = extrude([circle2d((0, 0), 2)], 1; holes = [[circle2d((0, 0), 1)]])
+    @test isvalid(tube) && volume(tube) ≈ 3π && genus(tube) == 1
+    # a concave fillet becomes a cylinder face with the solid outside it
+    L = [segment2d((0, 0), (6, 0)), segment2d((6, 0), (6, 2)), segment2d((6, 2), (3, 2)), arc2d((3, 3), 1, -π / 2, -π / 2),
+         segment2d((2, 3), (2, 6)), segment2d((2, 6), (0, 6)), segment2d((0, 6), (0, 0))]
+    l = extrude(L, 1)
+    @test isvalid(l) && volume(l) ≈ 21 - π / 4 && count(f -> surface(f) isa CylinderSurface && surface(f).sense == -1, faces(l)) == 1
+    pocket = setdiff(box((-1, -1, -1), (11, 7, 2)), extrude(rr(10, 6, 2), 3))
+    @test isvalid(pocket) && volume(pocket) ≈ 288 - (60 - (4 - π) * 4) * 2
+    @test_throws ArgumentError extrude([segment2d((0, 0), (1, 0)), segment2d((1, 0), (1, 1))], 1)
+    # from a Sketch2D sketch: a filleted rectangle with a round hole
+    sk = Sketch2D.Sketch()
+    p = [Sketch2D.point!(sk, x, y) for (x, y) in ((0, 0), (40, 0), (40, 20), (0, 20))]
+    e = [Sketch2D.segment!(sk, p[i], p[mod1(i + 1, 4)]) for i in 1:4]
+    Sketch2D.fillet!(sk, e[1], e[2]; radius = 5)
+    Sketch2D.circle!(sk, (10, 10), 3)
+    part = extrude(sk, 4)
+    @test isvalid(part) && genus(part) == 1 && volume(part) ≈ 4 * (800 - (25 - 25π / 4) - 9π)
+    r = only(Sketch2D.regions(sk))
+    @test volume(extrude(r, 4; at = P3.translation(0, 0, 10))) ≈ volume(part)
+    @test boundingbox(extrude(r.outer, 4; at = P3.translation(0, 0, 10)))[1][3] ≈ 10
+end
+
 @testset "mesh" begin
     s = setdiff(box((0, 0, 0), (10, 10, 2)), box((4, 4, -1), (6, 6, 3)))
     pts, tris = triangulate(s)
@@ -204,6 +252,8 @@ end
         g = LCG(0x5eed)
         B(lo, hi; p = (0.0, 0.0, 0.0), θ = 0.0, t = (0.0, 0.0, 0.0)) = Spec(:box, lo, hi, p, θ, t, (0.0, 0.0, 1.0), 0.0)
         C(c, r, h) = Spec(:cyl, c, (r, h, 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.0)
+        # rounded rectangle at lo with size (w, h, depth) and corner radius r, extruded along z
+        R(lo, size, r) = Spec(:rrect, lo, size, (r, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.0)
         cases = [(B((0, 0, 0), (2, 2, 2)), B((1, 1, 1), (3, 3, 3))),
                  (B((0, 0, 0), (2, 2, 2)), B((0.5, 0.5, -1), (1.5, 1.5, 3); p = (1, 1, 0), θ = 0.4)),
                  (B((-3, -3, 0), (3, 3, 1)), C((0, 0, -1), 1, 3)),        # drilled plate
@@ -213,6 +263,10 @@ end
                  (C((0, 0, 0), 1, 2), C((1, 0, 0.5), 1, 2)),              # parallel cylinders
                  (C((0, 0, 0), 1, 2), C((0, 0, 1), 1, 2))]                # coaxial, overlapping
         append!(cases, [randpair(g; cylinders = false) for _ in 1:10])
+        append!(cases, [(R((0, 0, 0), (10, 6, 3), 2), B((-1, -1, 1), (11, 7, 4))),        # rounded pocket
+                        (B((-2, -2, 0), (8, 6, 2)), R((1, 1, 1), (5, 3, 3), 1)),
+                        (R((0, 0, 0), (10, 6, 3), 2), C((5, 3, -1), 1.5, 5)),             # with a hole
+                        (R((0, 0, 0), (10, 6, 3), 2), R((4, -1, 1), (4, 8, 1), 1.5))])     # crossing
         append!(cases, [randpair(g) for _ in 1:20])
         for (k, (a, b)) in enumerate(cases), op in (:union, :intersection, :difference)
             V, A, n = occt_result(op, a, b)
