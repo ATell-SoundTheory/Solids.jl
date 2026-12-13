@@ -75,7 +75,10 @@ function _monotone(p::Piece)
     end
     isempty(cuts) && return (p,)
     ts = [0.0; sort!(cuts); 1.0]
-    Tuple(_arcpiece(p.c, p.r, θ1 + φ * ts[k], φ * (ts[k+1] - ts[k])) for k in 1:length(ts)-1)
+    # the ends are the piece's own (a full circle's end at 2π must not drift from its start),
+    # so that crossings at nodes count consistently
+    ends = [p.a; [_at(p, t) for t in ts[2:end-1]]; p.b]
+    Tuple(Piece(ends[k], ends[k+1], p.c, p.r, φ * (ts[k+1] - ts[k])) for k in 1:length(ts)-1)
 end
 # x where a monotone piece crosses the height y
 function _xat(m::Piece, y)

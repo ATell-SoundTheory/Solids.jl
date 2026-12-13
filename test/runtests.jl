@@ -8,7 +8,8 @@ zaxis = P3.Line(P3.Point(0, 0, 0), P3.Point(0, 0, 1))
 
 # --- helpers for comparing with OpenCASCADE (via Gmsh) ---------------------------------------
 
-# A box (corners lo, hi) or a vertical cylinder (base center lo, radius hi[1], height hi[2]),
+# A box (corners lo, hi), a vertical cylinder (base center lo, radius hi[1], height hi[2])
+# or a sphere (center lo, radius hi[1]),
 # turned by θ about the vertical axis through p, moved by t, then turned about the axis
 # through the origin along u by φ (the same for both operands, so that cylinder axes stay
 # parallel and planes meet them at right angles or in parallel).
@@ -24,7 +25,8 @@ struct Spec
 end
 
 function ours(s::Spec)
-    b = s.kind == :box ? box(s.lo, s.hi) : s.kind == :cyl ? cylinder(s.lo, s.hi[1], s.hi[2]) : rrect(s)
+    b = s.kind == :box ? box(s.lo, s.hi) : s.kind == :cyl ? cylinder(s.lo, s.hi[1], s.hi[2]) :
+        s.kind == :sph ? sphere(s.lo, s.hi[1]) : rrect(s)
     s.kind == :rrect || (b = rotate(b, P3.Line(P3.Point(s.p...), P3.Point((s.p .+ (0, 0, 1))...)), s.θ))
     b = translate(b, s.t...)
     s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
@@ -44,6 +46,8 @@ function occt(s::Spec)
         gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...)
     elseif s.kind == :cyl
         gmsh.model.occ.addCylinder(s.lo..., 0, 0, s.hi[2], s.hi[1])
+    elseif s.kind == :sph
+        gmsh.model.occ.addSphere(s.lo..., s.hi[1])
     else
         rect = gmsh.model.occ.addRectangle(s.lo..., s.hi[1], s.hi[2], -1, s.p[1])
         out = gmsh.model.occ.extrude([(2, rect)], 0, 0, s.hi[3])
@@ -82,6 +86,18 @@ function randpair(g; cylinders = true)
     u, φ = rvec(g, -1, 1), rnd(g, 0, 2π)
     one() = if cylinders && next!(g) < 0.5
         Spec(:cyl, rvec(g, -0.5, 0.5) .- (0, 0, 1), (rnd(g, 0.3, 1.2), rnd(g, 0.5, 2.5), 0.0), (0.0, 0.0, 0.0), 0.0, rvec(g, -0.5, 0.5), u, φ)
+    else
+        lo = rvec(g, -1, 0)
+        Spec(:box, lo, lo .+ rvec(g, 0.5, 2), (0.0, 0.0, 0.0), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ)
+    end
+    one(), one()
+end
+
+# two operands among spheres and boxes, with the same overall rotation
+function randsphpair(g)
+    u, φ = rvec(g, -1, 1), rnd(g, 0, 2π)
+    one() = if next!(g) < 0.6
+        Spec(:sph, rvec(g, -0.7, 0.7), (rnd(g, 0.4, 1.5), 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), u, φ)
     else
         lo = rvec(g, -1, 0)
         Spec(:box, lo, lo .+ rvec(g, 0.5, 2), (0.0, 0.0, 0.0), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ)
@@ -243,6 +259,57 @@ end
     @test sum(t -> Solids._dot(gp[t[1]], Solids._cross(gp[t[2]], gp[t[3]])), gt) / 6 ≈ 16000
     str = sprint(write_stl, s)
     @test startswith(str, "solid") && count("facet normal", str) == length(tris)
+end
+
+@testset "spheres" begin
+    cap(r, h) = π * h^2 * (3r - h) / 3
+    function lens(r1, r2, d)
+        d >= r1 + r2 && return 0.0
+        d <= abs(r1 - r2) && return 4π / 3 * min(r1, r2)^3
+        π * (r1 + r2 - d)^2 * (d^2 + 2d * r2 - 3r2^2 + 2d * r1 + 6r1 * r2 - 3r1^2) / (12d)
+    end
+    s = sphere((1, 2, 3), 2)
+    @test isvalid(s) && volume(s) ≈ 32π / 3 && area(s) ≈ 16π && nfaces(s) == 2
+    @test all(isapprox.(centroid(s), (1, 2, 3); atol = 1e-4)) && all(boundingbox(s)[1] .≈ (-1, 0, 1))
+    pts, tris = triangulate(s; n = 48)
+    @test length(tris) == 2length(pts) - 4                  # a closed mesh of a sphere
+    @test isapprox(sum(t -> Solids._dot(pts[t[1]], Solids._cross(pts[t[2]], pts[t[3]])), tris) / 6, 32π / 3; rtol = 0.01)
+    u = sphere((0, 0, 0), 1)
+    half = u ∩ box((-2, -2, 0), (2, 2, 2))
+    @test isvalid(half) && volume(half) ≈ 2π / 3 && area(half) ≈ 3π
+    @test volume(setdiff(u, box((-2, -2, -2), (2, 2, 0.5)))) ≈ cap(1, 0.5)        # a cap
+    ring = u ∩ box((-2, -2, -2), (2, 2, 0.5))                                         # an annular face
+    @test isvalid(ring) && volume(ring) ≈ 4π / 3 - cap(1, 0.5)
+    dimple = setdiff(box((-2, -2, -1), (2, 2, 0)), sphere((0, 0, 0.5), 1))
+    @test isvalid(dimple) && volume(dimple) ≈ 16 - cap(1, 0.5) && genus(dimple) == 0
+    @test volume(u ∪ sphere((1, 0, 0), 1)) ≈ 8π / 3 - lens(1, 1, 1)
+    capsule = sphere((0, 0, 0), 1) ∪ cylinder((0, 0, 0), 1, 2) ∪ sphere((0, 0, 2), 1)
+    @test isvalid(capsule) && volume(capsule) ≈ 4π / 3 + 2π && area(capsule) ≈ 8π
+    @test volume(setdiff(cylinder((0, 0, 0), 1, 2), sphere((0, 0, 2), 0.5))) ≈ 2π - π / 12
+    split = setdiff(u, box((-0.2, -2, -2), (0.2, 2, 2)))
+    @test nsolids(split) == 2 && volume(split) ≈ 4π / 3 - (0.4π - 2π * 0.2^3 / 3)
+    @test volume(rotate(half, zaxis, 1.0)) ≈ 2π / 3
+    # random pairs of spheres against the lens volume
+    g = LCG(0x5b4e)
+    for _ in 1:15
+        (c1, c2), (r1, r2) = (rvec(g, -0.7, 0.7), rvec(g, -0.7, 0.7)), (rnd(g, 0.4, 1.5), rnd(g, 0.4, 1.5))
+        a, b = rotate(sphere(c1, r1), P3.Line(P3.Point(c1...), P3.Point((c1 .+ rvec(g, -1, 1))...)), rnd(g, 0, 2π)), sphere(c2, r2)
+        I = lens(r1, r2, sqrt(sum(abs2, c1 .- c2)))
+        Va, Vb = 4π / 3 * r1^3, 4π / 3 * r2^3
+        @test isapprox(volume(a ∩ b), I; atol = 1e-10) && isapprox(volume(a ∪ b), Va + Vb - I; rtol = 1e-10) &&
+              isapprox(volume(setdiff(a, b)), Va - I; atol = 1e-10)
+    end
+    # regressions: a plane through both projection poles; parallel equators that nearly
+    # coincide (short arcs between them); an annulus around a projected hole
+    sp = Spec(:sph, (0.6266810593342613, -0.3369917452429215, 0.6603547862493924), (0.7321978472736024, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), (0.5051815600829515, 0.08326087773185642, -0.4689423412164144), 6.272274191929688)
+    bx = Spec(:box, (-0.8863803073954607, -0.38132051939167344, -0.5917654392229941), (0.6285126128326909, 0.8999690265952459, 1.1514440345861108), (0.0, 0.0, 0.0), 1.0450561294368204, (0.3920971034077595, 0.018435712299558316, 0.22534889147031678), (0.5051815600829515, 0.08326087773185642, -0.4689423412164144), 6.272274191929688)
+    @test isvalid(setdiff(ours(bx), ours(sp)))
+    u, φ = (-0.5635703063773474, 0.988405902679848, -0.7564876426328027), 1.1371462421139868
+    s1 = Spec(:sph, (0.4713511976138838, 0.38781467185671836, 0.516961433091834), (1.242582630551731, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), u, φ)
+    s2 = Spec(:sph, (0.6760036854286782, -0.12324709211994433, 0.5168280100483771), (1.20764607869331, 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), u, φ)
+    I = lens(1.242582630551731, 1.20764607869331, sqrt(sum(abs2, s1.lo .- s2.lo)))
+    @test volume(ours(s1) ∩ ours(s2)) ≈ I
+    @test volume(ours(s1) ∪ ours(s2)) ≈ 4π / 3 * (1.242582630551731^3 + 1.20764607869331^3) - I
 end
 
 @testset "against OpenCASCADE" begin

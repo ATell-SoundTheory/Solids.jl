@@ -139,9 +139,9 @@ end
 _frame(s::PlaneSurface) = _frame(s.plane)
 
 # the loops of a face as pieces in its 2D domain: the plane's frame, or the unrolled cylinder
-function _loops2d(s::Solid, f::Face)
-    f.surface isa PlaneSurface ? [_planeloop(s, f.surface, l) for l in f.loops] : _cylloops(s, f.surface, f.loops)
-end
+_loops2d(s::Solid, f::Face) = _loops2d(s, f, f.surface)
+_loops2d(s::Solid, f::Face, S::PlaneSurface) = [_planeloop(s, S, l) for l in f.loops]
+_loops2d(s::Solid, f::Face, S::CylinderSurface) = _cylloops(s, S, f.loops)
 
 function _planeloop(s::Solid, S::PlaneSurface, l)
     fr = _frame(S)
@@ -279,7 +279,9 @@ Areas and volumes are exact for planar and cylindrical faces (circular segments,
 Green's theorem on the unrolled cylinder); the centroid is computed from a fine mesh.
 """
 area(s::Solid) = sum(f -> _facearea(s, f), s.faces; init = 0.0)
-_facearea(s::Solid, f::Face) = sum(_area2, _loops2d(s, f); init = 0.0)
+_facearea(s::Solid, f::Face) = _facearea(s, f, f.surface)
+# the domains of planes and cylinders are isometric
+_facearea(s::Solid, f::Face, ::Union{PlaneSurface,CylinderSurface}) = sum(_area2, _loops2d(s, f); init = 0.0)
 
 volume(s::Solid) = _volume(s, s.faces)
 
@@ -287,16 +289,14 @@ volume(s::Solid) = _volume(s, s.faces)
 # with negative volume inside another solid)
 nsolids(s::Solid) = count(sh -> _volume(s, s.faces[sh]) > 0, shells(s))
 
-function _volume(s::Solid, fs)
-    # divergence theorem: V = 1/3 ∫ x·n dA
-    sum(fs; init = 0.0) do f
-        S = f.surface
-        S isa PlaneSurface && return -_offset(S.plane) * _facearea(s, f) / 3
-        # on the cylinder x·n = sense (c·ρ(θ) + r); with ∂P/∂u = x·n, ∫∫ x·n du dv = ∮ P dv
-        c1, c2 = _dot(S.c, S.e1), _dot(S.c, _e2(S))
-        P(u) = (θ = S.sense * u / S.r; S.r * (c1 * sin(θ) - c2 * cos(θ)) + S.sense * S.r * u)
-        sum(p -> _gauss(t -> P(p.a[1] + t * (p.b[1] - p.a[1])), 0, 1) * (p.b[2] - p.a[2]), reduce(vcat, _loops2d(s, f)); init = 0.0) / 3
-    end
+# divergence theorem: V = 1/3 ∑ ∫ x·n dA over the faces
+_volume(s::Solid, fs) = sum(f -> _facevolume(s, f, f.surface), fs; init = 0.0)
+_facevolume(s::Solid, f::Face, S::PlaneSurface) = -_offset(S.plane) * _facearea(s, f) / 3
+function _facevolume(s::Solid, f::Face, S::CylinderSurface)
+    # on the cylinder x·n = sense (c·ρ(θ) + r); with ∂P/∂u = x·n, ∫∫ x·n du dv = ∮ P dv
+    c1, c2 = _dot(S.c, S.e1), _dot(S.c, _e2(S))
+    P(u) = (θ = S.sense * u / S.r; S.r * (c1 * sin(θ) - c2 * cos(θ)) + S.sense * S.r * u)
+    sum(p -> _gauss(t -> P(p.a[1] + t * (p.b[1] - p.a[1])), 0, 1) * (p.b[2] - p.a[2]), reduce(vcat, _loops2d(s, f)); init = 0.0) / 3
 end
 
 # 5-point Gauss–Legendre quadrature on [a, b]
@@ -305,7 +305,7 @@ const _GW = (0.236926885056189, 0.478628670499366, 0.568888888888889, 0.47862867
 _gauss(f, a, b) = (b - a) / 2 * sum(w * f((a + b) / 2 + (b - a) / 2 * x) for (x, w) in zip(_GX, _GW))
 
 function centroid(s::Solid)
-    pts, tris = triangulate(s; n = 256)
+    pts, tris = triangulate(s; n = 96)
     v, c = 0.0, (0.0, 0.0, 0.0)
     for (i, j, k) in tris
         p, q, r = pts[i], pts[j], pts[k]
@@ -321,6 +321,17 @@ end
 """
 function boundingbox(s::Solid)
     ps = [p for f in s.faces for l in f.loops for e in l for p in _samples(s, e, 256)]
+    # spheres bulge beyond their boundaries: add their extreme points that lie on the face
+    for f in s.faces
+        f.surface isa SphereSurface || continue
+        S = f.surface
+        l2 = _loops2d(s, f)
+        for k in 1:3, σ in (-1, 1)
+            p = _add(S.c, ntuple(j -> j == k ? σ * S.r : 0.0, 3))
+            _norm(_sub(p, _add(S.c, _mul(S.d, S.r)))) < 1e-9 * S.r && continue     # the pole
+            _locate(_proj(S, p), l2, 1e-9 * S.r) == :outside || push!(ps, p)
+        end
+    end
     isempty(ps) && return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
     (ntuple(k -> minimum(p -> p[k], ps), 3), ntuple(k -> maximum(p -> p[k], ps), 3))
 end

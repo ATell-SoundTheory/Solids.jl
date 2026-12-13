@@ -15,8 +15,8 @@ using CliffordGeometry
 const PGA = CliffordGeometry.PGA3D
 
 export Solid, Face, PGA
-export Surface, PlaneSurface, CylinderSurface, Circle3, Coedge, surface, axis
-export box, prism, cylinder, extrude, segment2d, arc2d, circle2d
+export Surface, PlaneSurface, CylinderSurface, SphereSurface, Circle3, Coedge, surface, axis
+export box, prism, cylinder, sphere, extrude, segment2d, arc2d, circle2d
 export faces, nfaces, nvertices, nedges, plane, loops, points
 export volume, area, centroid, boundingbox, shells, nsolids, euler_characteristic, genus, check
 export transform, translate, rotate, mirror
@@ -29,6 +29,7 @@ include("solid.jl")
 include("earcut.jl")
 include("primitives.jl")
 include("boolean.jl")
+include("sphere.jl")
 include("mesh.jl")
 
 end

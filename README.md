@@ -7,8 +7,10 @@ algebra, the 3D companion of [Sketch2D.jl](https://github.com/ATell-SoundTheory/
 Face planes, cylinder axes, the lines where faces meet and all rigid motions are PGA3D
 objects from [CliffordGeometry.jl](https://github.com/ATell-SoundTheory/CliffordGeometry.jl).
 
-Faces lie on planes and cylinders and are bounded by segments and circular arcs. Booleans
-are checked against OpenCASCADE in the tests.
+Faces lie on planes, cylinders and spheres and are bounded by segments and circular arcs.
+Sphere faces are split in the plane of a stereographic projection, the conformal model in
+which the CGA3D meets of planes and spheres stay circles. Booleans are checked against
+OpenCASCADE and against exact volumes in the tests.
 
 ```julia
 using Solids
@@ -39,32 +41,35 @@ block = extrude(sk, 4)                     # a rounded plate with a hole
 
 ## What there is
 
-- **Solids** on planes and cylinders: `box`, `cylinder`, `prism` (an extruded polygon with
+- **Solids** on planes, cylinders and spheres: `box`, `cylinder`, `sphere`, `prism` (an extruded polygon with
   holes), `extrude` (a profile of segments and arcs with holes: arcs become rounds or
   fillets), all placed by PGA3D motors, or any closed set of polygons with
   `Solid(polygons)`. With Sketch2D.jl loaded (a package extension), `extrude` takes
   sketches, regions and closed profiles.
   Edges are segments and circular arcs; faces store their `surface` (`PlaneSurface`,
-  `CylinderSurface`).
+  `CylinderSurface`, `SphereSurface`).
 - **Booleans** `a ∪ b`, `a ∩ b`, `setdiff(a, b)`. Where two faces meet, the exact curve is
   computed: a line for two planes (their PGA3D meet), a circle around the meet of a
   cylinder axis with a plane at right angles, lines where planes or cylinders run parallel
-  to a cylinder. The curve is clipped to both faces, each face is split in its own 2D
-  domain (the plane, or the unrolled cylinder), and the pieces are classified as inside,
-  outside or on the other solid. Coplanar neighbors are merged.
+  to a cylinder, and circles where a sphere meets a plane or another sphere (CGA3D meets)
+  or a coaxial cylinder. The curve is clipped to both faces, each face is split in its own
+  2D domain (the plane, the unrolled cylinder, or the stereographic image of the sphere,
+  projected from a pole chosen away from all the circles involved), and the pieces are
+  classified as inside, outside or on the other solid. Coplanar neighbors are merged.
 - **Motions**: `transform(s, M)` (or `M(s)`) for any PGA3D motor, `translate`, `rotate`,
   and `mirror` in a plane.
-- **Queries**: exact `volume` and `area` (circular segments, and Green's theorem on the
-  unrolled cylinder), `centroid`, `boundingbox`, `shells`, `nsolids`, `genus`, and
+- **Queries**: exact `volume` and `area` (circular segments, Green's theorem on the
+  unrolled cylinder, Gauss–Bonnet on spheres), `centroid`, `boundingbox`, `shells`, `nsolids`, `genus`, and
   `check`, which verifies that the solid is closed and edge-manifold, its edges and faces
   on their curves and surfaces, and the Euler–Poincaré formula satisfied.
-- **Meshes**: `triangulate` (earcut for planar faces, strips on cylinders) and `write_stl`.
+- **Meshes**: `triangulate` (earcut for planar faces, strips on cylinders, Delaunay meshes
+  of the stereographic image on spheres) and `write_stl`.
 
 ## Limits of this stage
 
-- Planes and cylinders only. A plane at an oblique angle to a cylinder (an ellipse) and
-  cylinders with non-parallel axes (quartic curves, e.g. cross-drilled holes) throw an
-  `ArgumentError` for now; spheres, cones and tori come next.
+- Planes, cylinders and spheres only. A plane at an oblique angle to a cylinder (an
+  ellipse), cylinders with non-parallel axes (quartic curves, e.g. cross-drilled holes) and
+  spheres off a cylinder's axis throw an `ArgumentError` for now; cones and tori come next.
 - Solids are manifold: results where the operands touch only along an edge, a line of
   tangency or at a point, or that leave material of zero thickness, are rejected with an
   `ArgumentError` (OpenCASCADE returns non-manifold bodies).
@@ -81,12 +86,17 @@ faces and tangencies, and extruded rounded profiles), every result agreed with O
 itself violated `V(a ∪ b) + V(a ∩ b) = V(a) + V(b)` and the touching or zero-thickness
 cases above.
 
+OpenCASCADE integrates trimmed spheres only approximately (errors up to `1e-4`), so
+sphere booleans are tested against exact volumes instead: the lens of two spheres, and
+for a sphere and a box an integral of exact slice areas (a disc clipped by a polygon). In
+stress runs of 2300 sphere–sphere and sphere–box booleans, every volume agreed to `1e-8`.
+
 ## Plan
 
 1. Planar solids with booleans and meshes.
 2. Analytic surfaces: cylinders with lines and circles, extrusions of profiles with arcs
-   from Sketch2D (this stage); then revolve, cones, spheres and tori with CGA3D
-   intersections (circles from plane–sphere and sphere–sphere meets), ellipses.
+   from Sketch2D, spheres with CGA3D meets (this stage); then revolve, cones and tori,
+   ellipses.
 3. Fillets, chamfers and shells with Lie sphere geometry in 3D: offsets as Laguerre
    transformations and Dupin cyclides as blend surfaces.
 4. A feature history with persistent naming, sketches from Sketch2D on faces, STEP export.

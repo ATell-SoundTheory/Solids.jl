@@ -39,6 +39,10 @@ function _FaceData(s::Solid, f::Face)
     pts = [p for l in f.loops for e in l for p in _samples(s, e, 32)]
     m = f.surface isa CylinderSurface ? 0.01 * f.surface.r : 0.0
     ur = f.surface isa CylinderSurface ? extrema(p.a[1] for l in l2 for p in l) : (0.0, 0.0)
+    if f.surface isa SphereSurface     # the face may bulge beyond its boundary
+        S = f.surface
+        return _FaceData(S, l2, _sub(S.c, (S.r, S.r, S.r)), _add(S.c, (S.r, S.r, S.r)), ur)
+    end
     _FaceData(f.surface, l2, ntuple(k -> minimum(p -> p[k], pts) - m, 3), ntuple(k -> maximum(p -> p[k], pts) + m, 3), ur)
 end
 _overlap(a::_FaceData, b::_FaceData, tol) = all(k -> a.lo[k] <= b.hi[k] + tol && b.lo[k] <= a.hi[k] + tol, 1:3)
@@ -55,6 +59,7 @@ end
 # where a point of the surface lies relative to the face: :inside, :on or :outside
 function _locate3(fd::_FaceData, p::V3, tol)
     fd.surface isa PlaneSurface && return _locate(_to2d(_frame(fd.surface), p), fd.loops2, tol)
+    fd.surface isa SphereSurface && return _locate(_proj(fd.surface, p), fd.loops2, tol)
     best = :outside
     for q in _images(fd, p, tol)
         l = _locate(q, fd.loops2, tol)
@@ -130,6 +135,17 @@ end
 function _probes(fd::_FaceData, K, tol)
     S = fd.surface
     R = _norm(_sub(fd.hi, fd.lo)) + 1
+    if S isa SphereSurface
+        K isa _Circ || error("internal: a line on a sphere")
+        q = [_proj(S, _eval(K, t)) for t in (0.0, 2π / 3, 4π / 3)]
+        p = _circle3pts(q...)
+        isfinite(p.r) && p.r < 1e6 * S.r && return [p]
+        # a circle through the pole: a line in the projection, across the face
+        d = _sub(q[2], q[1])
+        d = _mul(d, 1 / _norm(d))
+        L = 4 * (maximum(abs(x) for l in fd.loops2 for pc in l for x in pc.a) + S.r)
+        return [_seg(_sub(q[1], _mul(d, L)), _add(q[1], _mul(d, L)))]
+    end
     if S isa PlaneSurface
         fr = _frame(S)
         K isa _Line || return [_arcpiece(_to2d(fr, K.C.c), K.C.r, 0.0, 2π)]
@@ -195,6 +211,10 @@ end
 function _cut2d(fd::_FaceData, K, s1, s2, tol)
     S = fd.surface
     a3, b3 = _eval(K, s1), _eval(K, s2)
+    if S isa SphereSurface
+        s2 - s1 >= 2π - 1e-12 && return _circle3pts((_proj(S, _eval(K, s1 + t)) for t in (0.0, 2π / 3, 4π / 3))...)
+        return _arcproj(S, K.C, _proj(S, a3), _proj(S, _eval(K, (s1 + s2) / 2)), _proj(S, b3))
+    end
     if S isa PlaneSurface
         fr = _frame(S)
         K isa _Line && return _seg(_to2d(fr, a3), _to2d(fr, b3))
@@ -233,6 +253,7 @@ function _boolean(A::Solid, B::Solid, op::Symbol)
     isempty(A) && return op == :union ? B : Solid()
     isempty(B) && return op == :intersection ? Solid() : A
     tol = 1e-9 * _extent([A.vertices; B.vertices])
+    A, B = _repole(A, B, tol), _repole(B, A, tol)
     FA, FB = [_FaceData(A, f) for f in A.faces], [_FaceData(B, f) for f in B.faces]
     cutsA, cutsB = [Piece[] for _ in FA], [Piece[] for _ in FB]
     for (i, fa) in enumerate(A.faces), (j, fb) in enumerate(B.faces)
@@ -271,6 +292,21 @@ _reverse3((a, b, C)::_E3) = (b, a, C === nothing ? nothing : Circle3(C.c, _mul(C
 function _lift(fd::_FaceData, p::Piece)
     S = fd.surface
     a, b = _lift(fd, p.a), _lift(fd, p.b)
+    if S isa SphereSurface     # every curve on a sphere is a circle: the image of the whole 2D circle or line
+        q = if _isarc(p)
+            [_lift(fd, _polar(p.c, p.r, θ)) for θ in (0.0, 2π / 3, 4π / 3)]
+        else                   # spread points (short arcs would give ill-conditioned circles)
+            u = _unit(_sub(p.b, p.a))
+            f = _sub(p.a, _mul(u, _dot(p.a, u)))
+            [_lift(fd, _add(f, _mul(u, s * S.r))) for s in (-1.0, 0.0, 1.0)]
+        end
+        C = _circle3(q...)
+        # orient the normal so that the piece runs counterclockwise about it
+        t2, h = _tangent(p, 0.0), 1e-6 * S.r
+        t3 = _sub(_lift(fd, _add(p.a, _mul(t2, h))), _lift(fd, _sub(p.a, _mul(t2, h))))
+        _dot(_cross(_sub(a, C.c), t3), C.n) < 0 && (C = Circle3(C.c, _mul(C.n, -1), C.r))
+        return (a, b, C)
+    end
     if S isa PlaneSurface
         _isarc(p) || return (a, b, nothing)
         n = _normal(S.plane)

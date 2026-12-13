@@ -10,9 +10,13 @@ function triangulate(s::Solid; n::Int = 64)
     ix = _PointIndex{V3}(1e3 * _tol(s))
     tris = NTuple{3,Int}[]
     for f in s.faces
-        S = f.surface
-        lps = _loops2d(s, f)
-        if S isa PlaneSurface
+        _mesh!(tris, ix, s, f, f.surface, _loops2d(s, f), n)
+    end
+    ix.pts, tris
+end
+
+_mesh!(tris, ix, s::Solid, f::Face, S::CylinderSurface, lps, n) = _cylmesh!(tris, ix, S, lps, n)
+function _mesh!(tris, ix, s::Solid, f::Face, S::PlaneSurface, lps, n)
             pts = V2[]
             idx = Vector{Int}[]
             for l in lps
@@ -30,11 +34,6 @@ function triangulate(s::Solid; n::Int = 64)
             for (a, b, c) in _triangulate2d(pts, idx[1], idx[2:end])
                 push!(tris, (g[a], g[b], g[c]))
             end
-        else
-            _cylmesh!(tris, ix, S, lps, n)
-        end
-    end
-    ix.pts, tris
 end
 
 # vertical strips of the unrolled cylinder, each cut into quads between its boundary pieces
