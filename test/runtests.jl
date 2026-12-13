@@ -7,26 +7,34 @@ zaxis = P3.Line(P3.Point(0, 0, 0), P3.Point(0, 0, 1))
 
 # --- helpers for comparing with OpenCASCADE (via Gmsh) ---------------------------------------
 
-# a box with corners lo and hi, rotated by θ about the axis through p along u, then moved by t
+# A box (corners lo, hi) or a vertical cylinder (base center lo, radius hi[1], height hi[2]),
+# turned by θ about the vertical axis through p, moved by t, then turned about the axis
+# through the origin along u by φ (the same for both operands, so that cylinder axes stay
+# parallel and planes meet them at right angles or in parallel).
 struct Spec
+    kind::Symbol
     lo::NTuple{3,Float64}
     hi::NTuple{3,Float64}
     p::NTuple{3,Float64}
-    u::NTuple{3,Float64}
     θ::Float64
     t::NTuple{3,Float64}
+    u::NTuple{3,Float64}
+    φ::Float64
 end
 
 function ours(s::Spec)
-    b = box(s.lo, s.hi)
-    b = rotate(b, P3.Line(P3.Point(s.p...), P3.Point((s.p .+ s.u)...)), s.θ)
-    translate(b, s.t...)
+    b = s.kind == :box ? box(s.lo, s.hi) : cylinder(s.lo, s.hi[1], s.hi[2])
+    b = rotate(b, P3.Line(P3.Point(s.p...), P3.Point((s.p .+ (0, 0, 1))...)), s.θ)
+    b = translate(b, s.t...)
+    s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
 end
 
 function occt(s::Spec)
-    tag = gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...)
-    gmsh.model.occ.rotate([(3, tag)], s.p..., s.u..., s.θ)
+    tag = s.kind == :box ? gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...) :
+          gmsh.model.occ.addCylinder(s.lo..., 0, 0, s.hi[2], s.hi[1])
+    gmsh.model.occ.rotate([(3, tag)], s.p..., 0, 0, 1, s.θ)
     gmsh.model.occ.translate([(3, tag)], s.t...)
+    s.φ == 0 || gmsh.model.occ.rotate([(3, tag)], 0, 0, 0, s.u..., s.φ)
     tag
 end
 
@@ -50,11 +58,18 @@ mutable struct LCG
 end
 next!(g::LCG) = (g.x = g.x * 6364136223846793005 + 1442695040888963407; Float64(g.x >> 11) / 2.0^53)
 rnd(g, a, b) = a + (b - a) * next!(g)
-function randspec(g)
-    lo = (rnd(g, -1, 0), rnd(g, -1, 0), rnd(g, -1, 0))
-    hi = lo .+ (rnd(g, 0.5, 2), rnd(g, 0.5, 2), rnd(g, 0.5, 2))
-    u = (rnd(g, -1, 1), rnd(g, -1, 1), rnd(g, -1, 1))
-    Spec(lo, hi, (0.0, 0.0, 0.0), u, rnd(g, 0, 2π), (rnd(g, -0.6, 0.6), rnd(g, -0.6, 0.6), rnd(g, -0.6, 0.6)))
+rvec(g, a, b) = (rnd(g, a, b), rnd(g, a, b), rnd(g, a, b))
+
+# two operands with the same overall rotation: boxes or cylinders turned about vertical axes
+function randpair(g; cylinders = true)
+    u, φ = rvec(g, -1, 1), rnd(g, 0, 2π)
+    one() = if cylinders && next!(g) < 0.5
+        Spec(:cyl, rvec(g, -0.5, 0.5) .- (0, 0, 1), (rnd(g, 0.3, 1.2), rnd(g, 0.5, 2.5), 0.0), (0.0, 0.0, 0.0), 0.0, rvec(g, -0.5, 0.5), u, φ)
+    else
+        lo = rvec(g, -1, 0)
+        Spec(:box, lo, lo .+ rvec(g, 0.5, 2), (0.0, 0.0, 0.0), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ)
+    end
+    one(), one()
 end
 
 @testset "Solids" begin
@@ -72,7 +87,10 @@ end
     @test isvalid(ring) && volume(ring) ≈ 12 && genus(ring) == 1
     # every face plane faces outward: just behind the middle of each face is inside
     FL = [Solids._FaceData(L, f) for f in faces(L)]
-    behind(fd) = Solids._add(Solids._to3d(fd.frame, Solids._interior(fd.loops2)), Solids._mul(Solids._nrm(fd), -1e-3))
+    function behind(fd)
+        P = Solids._lift(fd, Solids._interior(fd.loops2))
+        Solids._add(P, Solids._mul(Solids._normal_at(fd.surface, P), -1e-3))
+    end
     @test all(fd -> Solids._classify(behind(fd), (0.0, 0.0, 1.0), FL, 1e-9) == :inside, FL)
     @test_throws ArgumentError box((0, 0, 0), (1, -1, 1))
     @test_throws ArgumentError prism([(0, 0), (1, 0), (0, 1)], 0)
@@ -80,7 +98,7 @@ end
 
 @testset "validity" begin
     b = box((0, 0, 0), (1, 1, 1))
-    open = Solid(b.vertices, b.faces[2:end])
+    open = Solid(b.vertices, b.circles, b.faces[2:end])
     @test !isvalid(open) && any(contains("no matching reverse"), check(open))
     @test isempty(Solid()) && isvalid(Solid()) && volume(Solid()) == 0
 end
@@ -130,6 +148,40 @@ end
     @test isvalid(c ∪ r) && isvalid(setdiff(r, c))
 end
 
+@testset "cylinders" begin
+    c = cylinder((1, 2, 3), 1, 2)
+    @test isvalid(c) && volume(c) ≈ 2π && area(c) ≈ 6π && all(isapprox.(centroid(c), (1, 2, 4); atol = 1e-3))
+    @test all(isapprox.(boundingbox(c)[1], (0, 1, 3); atol = 1e-9)) && nfaces(c) == 3 && genus(c) == 0
+    @test surface(faces(c)[3]) isa CylinderSurface
+    plate = box((-3, -3, 0), (3, 3, 1))
+    drilled = setdiff(plate, cylinder((0, 0, -1), 1, 3))
+    @test isvalid(drilled) && volume(drilled) ≈ 36 - π && area(drilled) ≈ 96 && genus(drilled) == 1
+    @test volume(setdiff(plate, cylinder((0, 0, 0), 1, 1))) ≈ 36 - π                 # flush
+    @test volume(setdiff(plate, cylinder((0, 0, 0.5), 1, 1))) ≈ 36 - π / 2           # blind
+    @test volume(plate ∪ cylinder((0, 0, 1), 1, 2)) ≈ 36 + 2π                       # boss
+    @test volume(setdiff(plate, cylinder((3, 3, -1), 1, 3))) ≈ 36 - π / 4           # corner
+    slot = box((-2, -1, 0), (2, 1, 1)) ∪ cylinder((-2, 0, 0), 1, 1) ∪ cylinder((2, 0, 0), 1, 1)
+    @test isvalid(slot) && volume(slot) ≈ 8 + π                                    # tangent faces
+    tube = setdiff(cylinder((0, 0, 0), 2, 3), cylinder((0, 0, -1), 1, 5))
+    @test isvalid(tube) && volume(tube) ≈ 9π && genus(tube) == 1
+    lens = cylinder((0, 0, 0), 1, 2) ∩ cylinder((1, 0, 0), 1, 2)
+    @test isvalid(lens) && volume(lens) ≈ 2 * (2π / 3 - sqrt(3) / 2)
+    @test volume(cylinder((0, 0, 0), 1, 1) ∪ cylinder((0, 0, 1), 1, 1)) ≈ 2π        # stacked
+    # in any orientation, and mirrored
+    M = P3.translation(0.3, -0.2, 0.7) * P3.rotation(P3.Line(P3.Point(0, 0, 0), P3.Point(1, 2, 3)), 0.8)
+    @test volume(setdiff(M(plate), M(cylinder((0, 0, -1), 1, 3)))) ≈ 36 - π
+    m = mirror(drilled, P3.Plane(1, 1, 0, -2))
+    @test isvalid(m) && volume(m) ≈ 36 - π
+    # not supported yet: elliptic and quartic intersection curves
+    tilt = rotate(cylinder((0, 0, -1), 1, 3), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), 0.3)
+    @test_throws ArgumentError setdiff(plate, tilt)
+    cross = rotate(cylinder((0, 0, -2), 0.5, 4), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), π / 2)
+    @test_throws ArgumentError cylinder((0, 0, -2), 1, 4) ∪ cross
+    # meshes follow the surfaces
+    pts, tris = triangulate(drilled; n = 256)
+    @test isapprox(sum(t -> Solids._dot(pts[t[1]], Solids._cross(pts[t[2]], pts[t[3]])), tris) / 6, 36 - π; rtol = 1e-3)
+end
+
 @testset "mesh" begin
     s = setdiff(box((0, 0, 0), (10, 10, 2)), box((4, 4, -1), (6, 6, 3)))
     pts, tris = triangulate(s)
@@ -150,18 +202,25 @@ end
     gmsh.option.setNumber("General.Terminal", 0)
     try
         g = LCG(0x5eed)
-        axis = Spec((0, 0, 0), (2, 2, 2), (0, 0, 0), (0, 0, 1), 0.0, (0, 0, 0))
-        cases = [(axis, Spec((1, 1, 1), (3, 3, 3), (0, 0, 0), (0, 0, 1), 0.0, (0, 0, 0))),
-                 (axis, Spec((0.5, 0.5, -1), (1.5, 1.5, 3), (1, 1, 0), (0, 0, 1), 0.4, (0, 0, 0))),
-                 (axis, Spec((-1, -1, -1), (1, 1, 1), (0, 0, 0), (1, 1, 1), 0.7, (1.8, 1.3, 1.2)))]
-        append!(cases, [(randspec(g), randspec(g)) for _ in 1:20])
+        B(lo, hi; p = (0.0, 0.0, 0.0), θ = 0.0, t = (0.0, 0.0, 0.0)) = Spec(:box, lo, hi, p, θ, t, (0.0, 0.0, 1.0), 0.0)
+        C(c, r, h) = Spec(:cyl, c, (r, h, 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 0.0)
+        cases = [(B((0, 0, 0), (2, 2, 2)), B((1, 1, 1), (3, 3, 3))),
+                 (B((0, 0, 0), (2, 2, 2)), B((0.5, 0.5, -1), (1.5, 1.5, 3); p = (1, 1, 0), θ = 0.4)),
+                 (B((-3, -3, 0), (3, 3, 1)), C((0, 0, -1), 1, 3)),        # drilled plate
+                 (B((-3, -3, 0), (3, 3, 1)), C((3, 3, -1), 1, 3)),        # corner notch
+                 (B((-2, -1, 0), (2, 1, 1)), C((-2, 0, 0), 1, 1)),        # slot end (tangent)
+                 (C((0, 0, 0), 2, 3), C((0, 0, -1), 1, 5)),               # tube
+                 (C((0, 0, 0), 1, 2), C((1, 0, 0.5), 1, 2)),              # parallel cylinders
+                 (C((0, 0, 0), 1, 2), C((0, 0, 1), 1, 2))]                # coaxial, overlapping
+        append!(cases, [randpair(g; cylinders = false) for _ in 1:10])
+        append!(cases, [randpair(g) for _ in 1:20])
         for (k, (a, b)) in enumerate(cases), op in (:union, :intersection, :difference)
             V, A, n = occt_result(op, a, b)
             sa, sb = ours(a), ours(b)
             r = op == :union ? sa ∪ sb : op == :intersection ? sa ∩ sb : setdiff(sa, sb)
             ok = isvalid(r) && isapprox(volume(r), V; rtol = 1e-8, atol = 1e-10) &&
-                 isapprox(area(r), A; rtol = 1e-8, atol = 1e-10) && length(shells(r)) == n
-            ok || @info "mismatch" k op volume(r) V area(r) A length(shells(r)) n
+                 isapprox(area(r), A; rtol = 1e-8, atol = 1e-10) && nsolids(r) == n
+            ok || @info "mismatch" k op volume(r) V area(r) A nsolids(r) n
             @test ok
         end
     finally

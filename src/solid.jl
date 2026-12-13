@@ -1,35 +1,62 @@
-# The boundary representation: vertices and planar faces bounded by loops.
+# The boundary representation: vertices, circles, and faces on surfaces bounded by loops
+# of coedges (directed segments and circular arcs).
+
+"""
+    Circle3(c, n, r)
+
+A circle in space: center `c`, unit normal `n` and radius `r`. Arcs on it run
+counterclockwise about `n` (or about `-n`, see [`Coedge`](@ref)).
+"""
+struct Circle3
+    c::V3
+    n::V3
+    r::Float64
+end
+
+"""
+    Coedge(a, b, k)
+
+A directed edge of a loop from vertex `a` to vertex `b`: a straight segment if `k == 0`,
+otherwise an arc of circle `abs(k)` running counterclockwise about `sign(k)` times its
+normal (a full circle if `a == b`). Its reverse is `Coedge(b, a, -k)`.
+"""
+struct Coedge
+    a::Int
+    b::Int
+    k::Int
+end
+Base.reverse(e::Coedge) = Coedge(e.b, e.a, -e.k)
 
 """
     Face
 
-A planar face of a [`Solid`](@ref): its supporting plane (a PGA3D plane whose normal
-points out of the solid) and its boundary loops as vertex indices, the outer loop first
-(counterclockwise seen from outside) followed by the holes (clockwise).
+A face of a [`Solid`](@ref): a [`Surface`](@ref) whose normal points out of the solid,
+and boundary loops of [`Coedge`](@ref)s, the outer loop first (counterclockwise seen from
+outside) followed by the holes.
 """
 struct Face
-    plane::PGA.Plane{Float64}
-    loops::Vector{Vector{Int}}
+    surface::Surface
+    loops::Vector{Vector{Coedge}}
 end
 
 """
-    Solid(vertices, faces)
+    Solid(vertices, circles, faces)
     Solid(polygons)
 
-A solid bounded by planar faces. `vertices` are `(x, y, z)` tuples and `faces` are
-[`Face`](@ref)s referring to them. The second form takes each face as a vector of loops
-of points (outer loop first, counterclockwise seen from outside), merges coincident
-points and computes the planes.
+A solid bounded by faces on planes and cylinders. The second form builds a polyhedron
+from faces given as vectors of loops of points (outer loop first, counterclockwise seen
+from outside), merging coincident points.
 
-The edges are implicit: each directed edge `(a, b)` of a loop must be matched by
-exactly one `(b, a)` in another loop for the solid to be closed, see [`check`](@ref).
+Each coedge must be matched by its reverse in another loop (or as a seam in the same
+loop) for the solid to be closed, see [`check`](@ref).
 """
 struct Solid
     vertices::Vector{V3}
+    circles::Vector{Circle3}
     faces::Vector{Face}
 end
 
-Solid() = Solid(V3[], Face[])
+Solid() = Solid(V3[], Circle3[], Face[])
 
 function Solid(polygons::AbstractVector; tol = nothing)
     pts = [_v3(p) for poly in polygons for loop in poly for p in loop]
@@ -42,12 +69,12 @@ function Solid(polygons::AbstractVector; tol = nothing)
         isempty(lps) && continue
         n = _newell([ix.pts[i] for i in lps[1]])
         _norm(n) > 0 || continue
-        push!(faces, Face(_plane(n, ix.pts[lps[1][1]]), lps))
+        push!(faces, Face(PlaneSurface(_plane(n, ix.pts[lps[1][1]])), [_segloop(l) for l in lps]))
     end
-    Solid(ix.pts, faces)
+    Solid(ix.pts, Circle3[], faces)
 end
+_segloop(l::Vector{Int}) = [Coedge(l[i], l[mod1(i + 1, length(l))], 0) for i in eachindex(l)]
 
-# drop repeated consecutive indices (also across the end of the loop)
 function _dedup(l::Vector{Int})
     out = Int[]
     for i in l
@@ -59,7 +86,6 @@ function _dedup(l::Vector{Int})
     out
 end
 
-# a length scale for tolerances
 _extent(pts) = isempty(pts) ? 1.0 : max(1.0, maximum(p -> maximum(abs, p), pts))
 _tol(pts) = 1e-9 * _extent(pts)
 _tol(s::Solid) = _tol(s.vertices)
@@ -67,17 +93,10 @@ _tol(s::Solid) = _tol(s.vertices)
 Base.isempty(s::Solid) = isempty(s.faces)
 faces(s::Solid) = s.faces
 nfaces(s::Solid) = length(s.faces)
-nvertices(s::Solid) = length(unique(i for f in s.faces for l in f.loops for i in l))
+nvertices(s::Solid) = length(unique(i for f in s.faces for l in f.loops for e in l for i in (e.a, e.b)))
 nedges(s::Solid) = length(_directed(s)) ÷ 2
-
-"""
-    plane(f::Face) -> PGA3D plane
-    loops(s, f::Face) -> vector of loops of points
-    points(s, f::Face) -> the points of the outer loop
-"""
-plane(f::Face) = f.plane
-loops(s::Solid, f::Face) = [[s.vertices[i] for i in l] for l in f.loops]
-points(s::Solid, f::Face) = [s.vertices[i] for i in f.loops[1]]
+surface(f::Face) = f.surface
+plane(f::Face) = f.surface isa PlaneSurface ? f.surface.plane : throw(ArgumentError("the face is not planar"))
 
 function Base.show(io::IO, s::Solid)
     isempty(s) && return print(io, "Solid(empty)")
@@ -87,13 +106,94 @@ function Base.show(io::IO, s::Solid)
     print(io, ")")
 end
 
+# --- circles and arcs ----------------------------------------------------------------------
+
+_circle(s::Solid, e::Coedge) = s.circles[abs(e.k)]
+_arcnormal(s::Solid, e::Coedge) = _mul(_circle(s, e).n, sign(e.k))
+function _circleframe(C::Circle3)
+    e1 = _perp(C.n)
+    e1, _cross(C.n, e1)
+end
+_cangle(C::Circle3, p::V3) = ((e1, e2) = _circleframe(C); d = _sub(p, C.c); atan(_dot(d, e2), _dot(d, e1)))
+_cpoint(C::Circle3, θ) = ((e1, e2) = _circleframe(C); _add(C.c, _add(_mul(e1, C.r * cos(θ)), _mul(e2, C.r * sin(θ)))))
+
+# the sweep (> 0) of an arc coedge about its own normal
+function _sweep(s::Solid, e::Coedge)
+    e.a == e.b && return 2π
+    C = _circle(s, e)
+    mod(sign(e.k) * (_cangle(C, s.vertices[e.b]) - _cangle(C, s.vertices[e.a])), 2π)
+end
+
+# points along a coedge (without its end point); n per full turn for arcs
+function _samples(s::Solid, e::Coedge, n = 64)
+    e.k == 0 && return [s.vertices[e.a]]
+    C = _circle(s, e)
+    φ = _sweep(s, e)
+    m = max(1, ceil(Int, n * φ / 2π))
+    θ0 = _cangle(C, s.vertices[e.a])
+    [k == 0 ? s.vertices[e.a] : _cpoint(C, θ0 + sign(e.k) * φ * k / m) for k in 0:m-1]
+end
+
+# --- faces in their 2D domain ------------------------------------------------------------
+
+_frame(s::PlaneSurface) = _frame(s.plane)
+
+# the loops of a face as pieces in its 2D domain: the plane's frame, or the unrolled cylinder
+function _loops2d(s::Solid, f::Face)
+    f.surface isa PlaneSurface ? [_planeloop(s, f.surface, l) for l in f.loops] : _cylloops(s, f.surface, f.loops)
+end
+
+function _planeloop(s::Solid, S::PlaneSurface, l)
+    fr = _frame(S)
+    n = _normal(S.plane)
+    map(l) do e
+        a, b = _to2d(fr, s.vertices[e.a]), _to2d(fr, s.vertices[e.b])
+        e.k == 0 && return _seg(a, b)
+        C = _circle(s, e)
+        ccw = _dot(_arcnormal(s, e), n) > 0
+        Piece(a, b, _to2d(fr, C.c), C.r, (ccw ? 1 : -1) * _sweep(s, e))
+    end
+end
+
+# Unroll loops on a cylinder by walking along them: segments run along the axis, arcs
+# around it. Holes are shifted by whole turns into the range of the outer loop.
+function _cylloops(s::Solid, S::CylinderSurface, loops)
+    out = Vector{Piece}[]
+    for (k, l) in enumerate(loops)
+        p0 = s.vertices[l[1].a]
+        u, v = S.sense * S.r * _theta(S, p0), _height(S, p0)
+        pieces = Piece[]
+        for e in l
+            q = s.vertices[e.b]
+            if e.k == 0
+                u2, v2 = u, _height(S, q)
+            else
+                dθ = sign(_dot(_arcnormal(s, e), S.a)) * _sweep(s, e)
+                u2, v2 = u + S.sense * S.r * dθ, v
+            end
+            push!(pieces, _seg((u, v), (u2, v2)))
+            u, v = u2, v2
+        end
+        if k > 1
+            lo, hi = extrema(p -> p.a[1], out[1])
+            m = sum(p -> p.a[1], pieces) / length(pieces)
+            shift = 2π * S.r * round(((lo + hi) / 2 - m) / (2π * S.r))
+            pieces = [_seg(_add(p.a, (shift, 0.0)), _add(p.b, (shift, 0.0))) for p in pieces]
+        end
+        push!(out, pieces)
+    end
+    out
+end
+
+_to3d(S::PlaneSurface, q::V2) = _to3d(_frame(S), q)
+_to3d(S::CylinderSurface, q::V2) = _cylpoint(S, q[1], q[2])
+
 # --- topology ----------------------------------------------------------------------------
 
-# directed edge (a, b) => face index
 function _directed(s::Solid)
-    d = Dict{Tuple{Int,Int},Int}()
-    for (k, f) in enumerate(s.faces), l in f.loops, i in eachindex(l)
-        d[(l[i], l[mod1(i + 1, length(l))])] = k
+    d = Dict{Coedge,Int}()
+    for (k, f) in enumerate(s.faces), l in f.loops, e in l
+        d[e] = k
     end
     d
 end
@@ -107,8 +207,8 @@ function shells(s::Solid)
     parent = collect(eachindex(s.faces))
     find(i) = parent[i] == i ? i : (parent[i] = find(parent[i]))
     d = _directed(s)
-    for ((a, b), k) in d
-        j = get(d, (b, a), 0)
+    for (e, k) in d
+        j = get(d, reverse(e), 0)
         j > 0 && (parent[find(k)] = find(j))
     end
     groups = Dict{Int,Vector{Int}}()
@@ -117,6 +217,14 @@ function shells(s::Solid)
     end
     sort!(collect(values(groups)); by = first)
 end
+
+"""
+    nsolids(s) -> Int
+
+The number of separate solids in `s`. A solid with an internal cavity has two
+[`shells`](@ref) but is one solid.
+"""
+nsolids
 
 """
     euler_characteristic(s) -> Int
@@ -131,25 +239,28 @@ genus(s::Solid) = (2 * length(shells(s)) - euler_characteristic(s)) ÷ 2
 """
     check(s; tol) -> Vector{String}
 
-Problems that keep `s` from being a valid closed solid, or an empty vector: every
-directed edge must appear once and be matched by its reverse (closed, edge-manifold),
-faces must be planar, and the Euler–Poincaré formula must hold.
+Problems that keep `s` from being a valid closed solid, or an empty vector: every coedge
+must appear once and be matched by its reverse (closed, edge-manifold), the vertices and
+arcs of each face must lie on its surface, and the Euler–Poincaré formula must hold.
 """
 function check(s::Solid; tol = 1e3 * _tol(s))
     problems = String[]
-    seen = Dict{Tuple{Int,Int},Int}()
-    for f in s.faces, l in f.loops, i in eachindex(l)
-        e = (l[i], l[mod1(i + 1, length(l))])
+    seen = Dict{Coedge,Int}()
+    for f in s.faces, l in f.loops, e in l
         seen[e] = get(seen, e, 0) + 1
     end
     for (e, n) in seen
-        n > 1 && push!(problems, "edge $e is used $n times")
-        haskey(seen, reverse(e)) || push!(problems, "edge $e has no matching reverse edge")
+        n > 1 && push!(problems, "edge $(e.a)→$(e.b) is used $n times")
+        haskey(seen, reverse(e)) || push!(problems, "edge $(e.a)→$(e.b) has no matching reverse edge")
     end
     for (k, f) in enumerate(s.faces)
-        c = _abcd(f.plane)
-        for l in f.loops, i in l
-            abs(_sd(c, s.vertices[i])) > tol && (push!(problems, "face $k is not planar"); break)
+        any(abs(_sdist(f.surface, p)) > tol for l in f.loops for e in l for p in _samples(s, e, 8)) &&
+            push!(problems, "face $k does not lie on its surface")
+        for l in f.loops, e in l
+            e.k == 0 && continue
+            C = _circle(s, e)
+            any(v -> abs(_norm(_sub(s.vertices[v], C.c)) - C.r) > tol, (e.a, e.b)) &&
+                push!(problems, "arc $(e.a)→$(e.b) does not end on its circle")
         end
     end
     isempty(problems) && isodd(euler_characteristic(s)) && push!(problems, "odd Euler characteristic")
@@ -157,23 +268,44 @@ function check(s::Solid; tol = 1e3 * _tol(s))
 end
 Base.isvalid(s::Solid) = isempty(check(s))
 
-# --- measures --------------------------------------------------------------------------
+# --- measures ----------------------------------------------------------------------------
 
 """
     area(s) -> surface area
-    volume(s) -> enclosed volume (positive for outward-facing planes)
+    volume(s) -> enclosed volume
     centroid(s) -> center of mass (x, y, z)
+
+Areas and volumes are exact for planar and cylindrical faces (circular segments, and
+Green's theorem on the unrolled cylinder); the centroid is computed from a fine mesh.
 """
 area(s::Solid) = sum(f -> _facearea(s, f), s.faces; init = 0.0)
-_facearea(s::Solid, f::Face) = _dot(_normal(f.plane), reduce(_add, (_newell(l) for l in loops(s, f)))) / 2
+_facearea(s::Solid, f::Face) = sum(_area2, _loops2d(s, f); init = 0.0)
 
-function volume(s::Solid)
-    # divergence theorem: V = 1/3 Σ (n·p) A over faces
-    sum(f -> -_offset(f.plane) * _facearea(s, f), s.faces; init = 0.0) / 3
+volume(s::Solid) = _volume(s, s.faces)
+
+# the number of separate solids: shells enclosing positive volume (cavities are shells
+# with negative volume inside another solid)
+nsolids(s::Solid) = count(sh -> _volume(s, s.faces[sh]) > 0, shells(s))
+
+function _volume(s::Solid, fs)
+    # divergence theorem: V = 1/3 ∫ x·n dA
+    sum(fs; init = 0.0) do f
+        S = f.surface
+        S isa PlaneSurface && return -_offset(S.plane) * _facearea(s, f) / 3
+        # on the cylinder x·n = sense (c·ρ(θ) + r); with ∂P/∂u = x·n, ∫∫ x·n du dv = ∮ P dv
+        c1, c2 = _dot(S.c, S.e1), _dot(S.c, _e2(S))
+        P(u) = (θ = S.sense * u / S.r; S.r * (c1 * sin(θ) - c2 * cos(θ)) + S.sense * S.r * u)
+        sum(p -> _gauss(t -> P(p.a[1] + t * (p.b[1] - p.a[1])), 0, 1) * (p.b[2] - p.a[2]), reduce(vcat, _loops2d(s, f)); init = 0.0) / 3
+    end
 end
 
+# 5-point Gauss–Legendre quadrature on [a, b]
+const _GX = (-0.906179845938664, -0.538469310105683, 0.0, 0.538469310105683, 0.906179845938664)
+const _GW = (0.236926885056189, 0.478628670499366, 0.568888888888889, 0.478628670499366, 0.236926885056189)
+_gauss(f, a, b) = (b - a) / 2 * sum(w * f((a + b) / 2 + (b - a) / 2 * x) for (x, w) in zip(_GX, _GW))
+
 function centroid(s::Solid)
-    pts, tris = triangulate(s)
+    pts, tris = triangulate(s; n = 256)
     v, c = 0.0, (0.0, 0.0, 0.0)
     for (i, j, k) in tris
         p, q, r = pts[i], pts[j], pts[k]
@@ -188,11 +320,17 @@ end
     boundingbox(s) -> ((xmin, ymin, zmin), (xmax, ymax, zmax))
 """
 function boundingbox(s::Solid)
-    used = unique(i for f in s.faces for l in f.loops for i in l)
-    isempty(used) && return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
-    ps = s.vertices[used]
+    ps = [p for f in s.faces for l in f.loops for e in l for p in _samples(s, e, 256)]
+    isempty(ps) && return ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0))
     (ntuple(k -> minimum(p -> p[k], ps), 3), ntuple(k -> maximum(p -> p[k], ps), 3))
 end
+
+"""
+    loops(s, f::Face) -> loops of points (arcs sampled)
+    points(s, f::Face) -> the points of the outer loop
+"""
+loops(s::Solid, f::Face) = [reduce(vcat, (_samples(s, e) for e in l)) for l in f.loops]
+points(s::Solid, f::Face) = loops(s, f)[1]
 
 # --- rigid motions and reflections --------------------------------------------------------
 
@@ -200,11 +338,13 @@ end
     transform(s, M::PGA3D.Motor) -> Solid
     M(s)
 
-Move a solid by a PGA3D motor (any composition of rotations and translations): the
-vertices and face planes are transformed by the sandwich product.
+Move a solid by a PGA3D motor (any composition of rotations and translations): vertices,
+circles and surfaces are transformed by the sandwich product.
 """
-transform(s::Solid, M::PGA.Motor) = Solid([_coords(M(_point(p))) for p in s.vertices],
-                                          [Face(PGA.normalize(M(f.plane)), f.loops) for f in s.faces])
+function transform(s::Solid, M::PGA.Motor)
+    Solid([_move(M, p) for p in s.vertices], [Circle3(_move(M, C.c), _unit(_dir(M, C.n)), C.r) for C in s.circles],
+          [Face(_transform(f.surface, M), f.loops) for f in s.faces])
+end
 (M::PGA.Motor)(s::Solid) = transform(s, M)
 
 """
@@ -212,12 +352,14 @@ transform(s::Solid, M::PGA.Motor) = Solid([_coords(M(_point(p))) for p in s.vert
     rotate(s, axis::PGA3D.Line, θ)
     mirror(s, pl::PGA3D.Plane)
 
-Translations and rotations are motors; a mirror image is the sandwich with the plane
-(a reflection), which also reverses the loops so that faces keep facing outward.
+Translations and rotations are motors; a mirror image is the sandwich with the plane (a
+reflection), which also reverses the loops so that faces keep facing outward.
 """
 translate(s::Solid, dx, dy, dz) = transform(s, PGA.translation(dx, dy, dz))
 rotate(s::Solid, axis::PGA.Line, θ) = transform(s, PGA.rotation(axis, θ))
 function mirror(s::Solid, pl::PGA.Plane)
-    Solid([_coords(PGA.reflect(_point(p), pl)) for p in s.vertices],
-          [Face(_flip(PGA.normalize(PGA.reflect(f.plane, pl))), [reverse(l) for l in f.loops]) for f in s.faces])
+    # a reflection turns counterclockwise arcs clockwise: the reversed loops run
+    # counterclockwise again about the negated reflected circle normals
+    Solid([_move(pl, p) for p in s.vertices], [Circle3(_move(pl, C.c), _mul(_unit(_dir(pl, C.n)), -1), C.r) for C in s.circles],
+          [Face(_reflect(f.surface, pl), [reverse!([reverse(e) for e in l]) for l in f.loops]) for f in s.faces])
 end

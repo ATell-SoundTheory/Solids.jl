@@ -15,16 +15,18 @@ using CliffordGeometry
 const PGA = CliffordGeometry.PGA3D
 
 export Solid, Face, PGA
-export box, prism
+export Surface, PlaneSurface, CylinderSurface, Circle3, Coedge, surface, axis
+export box, prism, cylinder
 export faces, nfaces, nvertices, nedges, plane, loops, points
-export volume, area, centroid, boundingbox, shells, euler_characteristic, genus, check
+export volume, area, centroid, boundingbox, shells, nsolids, euler_characteristic, genus, check
 export transform, translate, rotate, mirror
 export triangulate, write_stl
 
 include("geometry.jl")
+include("surfaces.jl")
+include("curves2d.jl")
 include("solid.jl")
 include("earcut.jl")
-include("planar.jl")
 include("primitives.jl")
 include("boolean.jl")
 include("mesh.jl")
