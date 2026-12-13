@@ -1,0 +1,23 @@
+name = "Solids"
+uuid = "790e8ada-dab1-41be-9001-2d2baf57915f"
+authors = ["Andreas Tell <atell@soundtheory.com> and contributors"]
+version = "0.1.0-DEV"
+
+[deps]
+CliffordGeometry = "b654d772-39b8-4824-a9e5-f8dff7cd422e"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+
+[sources]
+CliffordGeometry = {url = "https://github.com/ATell-SoundTheory/CliffordGeometry.jl"}
+
+[compat]
+CliffordGeometry = "0.1"
+LinearAlgebra = "1"
+julia = "1.10"
+
+[extras]
+Gmsh = "705231aa-382f-11e9-3f0c-b7cb4346fdeb"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Gmsh", "Test"]
