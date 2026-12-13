@@ -9,7 +9,8 @@ zaxis = P3.Line(P3.Point(0, 0, 0), P3.Point(0, 0, 1))
 # --- helpers for comparing with OpenCASCADE (via Gmsh) ---------------------------------------
 
 # A box (corners lo, hi), a vertical cylinder (base center lo, radius hi[1], height hi[2])
-# or a sphere (center lo, radius hi[1]),
+# a sphere (center lo, radius hi[1]), a cone (base center lo, radii hi[1], hi[2], height
+# hi[3]) or a torus (center lo, radii hi[1] > hi[2]),
 # turned by θ about the vertical axis through p, moved by t, then turned about the axis
 # through the origin along u by φ (the same for both operands, so that cylinder axes stay
 # parallel and planes meet them at right angles or in parallel).
@@ -26,7 +27,8 @@ end
 
 function ours(s::Spec)
     b = s.kind == :box ? box(s.lo, s.hi) : s.kind == :cyl ? cylinder(s.lo, s.hi[1], s.hi[2]) :
-        s.kind == :sph ? sphere(s.lo, s.hi[1]) : rrect(s)
+        s.kind == :sph ? sphere(s.lo, s.hi[1]) : s.kind == :cone ? cone(s.hi...; at = P3.translation(s.lo...)) :
+        s.kind == :torus ? torus(s.hi[1], s.hi[2]; at = P3.translation(s.lo...)) : rrect(s)
     s.kind == :rrect || (b = rotate(b, P3.Line(P3.Point(s.p...), P3.Point((s.p .+ (0, 0, 1))...)), s.θ))
     b = translate(b, s.t...)
     s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
@@ -48,6 +50,10 @@ function occt(s::Spec)
         gmsh.model.occ.addCylinder(s.lo..., 0, 0, s.hi[2], s.hi[1])
     elseif s.kind == :sph
         gmsh.model.occ.addSphere(s.lo..., s.hi[1])
+    elseif s.kind == :cone
+        gmsh.model.occ.addCone(s.lo..., 0, 0, s.hi[3], s.hi[1], s.hi[2])
+    elseif s.kind == :torus
+        gmsh.model.occ.addTorus(s.lo..., s.hi[1], s.hi[2])
     else
         rect = gmsh.model.occ.addRectangle(s.lo..., s.hi[1], s.hi[2], -1, s.p[1])
         out = gmsh.model.occ.extrude([(2, rect)], 0, 0, s.hi[3])
@@ -101,6 +107,31 @@ function randsphpair(g)
     else
         lo = rvec(g, -1, 0)
         Spec(:box, lo, lo .+ rvec(g, 0.5, 2), (0.0, 0.0, 0.0), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ)
+    end
+    one(), one()
+end
+
+# two operands about the z axis (cylinders, cones, spheres, tori; boxes whose side faces
+# contain the axis or lie beyond the other solids), with the same overall rotation
+function randrevpair(g)
+    u, φ = rvec(g, -1, 1), rnd(g, 0, 2π)
+    one() = begin
+        x, z = next!(g), rnd(g, -1, 1)
+        if x < 0.2
+            Spec(:cyl, (0.0, 0.0, z - 1), (rnd(g, 0.3, 2), rnd(g, 0.5, 2.5), 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), u, φ)
+        elseif x < 0.45
+            r1, r2 = next!(g) < 0.3 ? (0.0, rnd(g, 0.5, 2.5)) : (rnd(g, 0.3, 2.5), next!(g) < 0.3 ? 0.0 : rnd(g, 0.3, 2.5))
+            Spec(:cone, (0.0, 0.0, z - 1), (r1, r2, rnd(g, 0.5, 2.5)), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), u, φ)
+        elseif x < 0.6
+            Spec(:sph, (0.0, 0.0, z), (rnd(g, 0.5, 2.5), 0.0, 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), u, φ)
+        elseif x < 0.85
+            r = rnd(g, 0.3, 1)
+            Spec(:torus, (0.0, 0.0, z), (rnd(g, r + 0.2, 3), r, 0.0), (0.0, 0.0, 0.0), 0.0, (0.0, 0.0, 0.0), u, φ)
+        else
+            z0 = z - rnd(g, 0, 2)
+            lo = next!(g) < 0.5 ? (0.0, 0.0, z0) : (0.0, -10.0, z0)
+            Spec(:box, lo, (10.0, 10.0, z0 + rnd(g, 0.3, 3)), (0.0, 0.0, 0.0), rnd(g, 0, 2π), (0.0, 0.0, 0.0), u, φ)
+        end
     end
     one(), one()
 end
@@ -312,6 +343,48 @@ end
     @test volume(ours(s1) ∪ ours(s2)) ≈ 4π / 3 * (1.242582630551731^3 + 1.20764607869331^3) - I
 end
 
+@testset "revolutions" begin
+    frustum(r1, r2, h) = π * h * (r1^2 + r1 * r2 + r2^2) / 3
+    k = cone(2, 1, 3)
+    @test isvalid(k) && volume(k) ≈ frustum(2, 1, 3) && area(k) ≈ 5π + 3π * sqrt(10) && count(f -> surface(f) isa ConeSurface, faces(k)) == 1
+    tip = cone(2, 0, 3)
+    @test isvalid(tip) && volume(tip) ≈ 4π && area(tip) ≈ 4π + 2π * sqrt(13)
+    t = torus(3, 1)
+    @test isvalid(t) && volume(t) ≈ 6π^2 && area(t) ≈ 12π^2 && genus(t) == 1
+    pts, tris = triangulate(t; n = 96)
+    @test isapprox(sum(tr -> Solids._dot(pts[tr[1]], Solids._cross(pts[tr[2]], pts[tr[3]])), tris) / 6, 6π^2; rtol = 0.01)
+    @test all(isapprox.(boundingbox(t)[2], (4, 4, 1); atol = 1e-3))
+    # a profile with a fillet against Pappus: V = 2π x̄ A
+    prof = [segment2d((1, 0), (3, 0)), segment2d((3, 0), (3, 3)), arc2d((2, 3), 1, 0, π / 2), segment2d((2, 4), (1, 4)), segment2d((1, 4), (1, 0))]
+    Ac, xr = 1 - π / 4, 3 - (10 - 3π) / (12 - 3π)
+    r = revolve(prof)
+    @test isvalid(r) && volume(r) ≈ 2π * (16 - Ac * xr) && genus(r) == 1
+    # partial revolutions: caps in the planes through the axis
+    q = revolve(prof, π / 2)
+    @test isvalid(q) && volume(q) ≈ volume(r) / 4
+    @test volume(r ∩ box((0, 0, -1), (5, 5, 5))) ≈ volume(q)
+    @test volume(revolve([circle2d((3, 0), 1)], 2π / 3)) ≈ 2π^2 && volume(revolve([segment2d((0, 0), (1, 0)), arc2d((0, 0), 1, 0, π / 2), segment2d((0, 1), (0, 0))], π)) ≈ π / 3
+    # booleans: coaxial meets in parallels, planes through the axis in meridians
+    @test volume(tip ∩ box((-3, -3, -1), (3, 3, 1.5))) ≈ frustum(2, 1, 1.5)
+    @test volume(tip ∩ box((0, -3, -1), (3, 3, 4))) ≈ 2π                # cut through the apex
+    @test volume(setdiff(cone(2, 1, 3), cylinder((0, 0, -1), 0.5, 5))) ≈ frustum(2, 1, 3) - 0.75π
+    @test volume(sphere((0, 0, 0), 2) ∩ cone(0, 2, 2)) ≈ 16π / 3 * (1 - cos(π / 4))   # a spherical sector
+    @test volume(t ∩ box((-5, -5, 0), (5, 5, 2))) ≈ 3π^2
+    lens = 2 * acos(0.5) - sqrt(3) / 2
+    @test volume(t ∪ torus(4, 1)) ≈ 14π^2 - 2π * 3.5 * lens
+    @test volume(cone(2, 0, 2) ∩ cone(0, 2, 2)) ≈ 2π / 3
+    L = P3.Line(P3.Point(0, 0, 0), P3.Point(1, 1, 0))
+    @test volume(rotate(tip, L, 0.7) ∩ rotate(box((0, -3, -1), (3, 3, 4)), L, 0.7)) ≈ 2π
+    @test_throws ArgumentError revolve([segment2d((-1, 0), (1, 0)), segment2d((1, 0), (1, 1)), segment2d((1, 1), (-1, 1)), segment2d((-1, 1), (-1, 0))])
+    @test_throws ArgumentError revolve([circle2d((1, 0), 1)])           # a horn torus
+    @test_throws ArgumentError t ∪ box((2, -1, -1), (4, 0, 1))         # spiric sections
+    sk = Sketch2D.Sketch()
+    p = [Sketch2D.point!(sk, x, y) for (x, y) in ((1, 0), (3, 0), (3, 4), (1, 4))]
+    e = [Sketch2D.segment!(sk, p[i], p[mod1(i + 1, 4)]) for i in 1:4]
+    Sketch2D.fillet!(sk, e[2], e[3]; radius = 1)
+    @test volume(revolve(sk)) ≈ volume(r) && volume(revolve(sk, π)) ≈ volume(r) / 2
+end
+
 @testset "against OpenCASCADE" begin
     gmsh.initialize()
     gmsh.option.setNumber("General.Terminal", 0)
@@ -335,6 +408,7 @@ end
                         (R((0, 0, 0), (10, 6, 3), 2), C((5, 3, -1), 1.5, 5)),             # with a hole
                         (R((0, 0, 0), (10, 6, 3), 2), R((4, -1, 1), (4, 8, 1), 1.5))])     # crossing
         append!(cases, [randpair(g) for _ in 1:20])
+        append!(cases, filter(c -> !(c[1].kind == c[2].kind == :box), [randrevpair(g) for _ in 1:30]))
         for (k, (a, b)) in enumerate(cases), op in (:union, :intersection, :difference)
             V, A, n = occt_result(op, a, b)
             sa, sb = ours(a), ours(b)

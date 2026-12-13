@@ -37,8 +37,13 @@ end
 function _FaceData(s::Solid, f::Face)
     l2 = _loops2d(s, f)
     pts = [p for l in f.loops for e in l for p in _samples(s, e, 32)]
-    m = f.surface isa CylinderSurface ? 0.01 * f.surface.r : 0.0
-    ur = f.surface isa CylinderSurface ? extrema(p.a[1] for l in l2 for p in l) : (0.0, 0.0)
+    m = f.surface isa _RevSurface ? 0.01 * _uscale(f.surface) : 0.0
+    ur = f.surface isa _RevSurface ? extrema(p.a[1] for l in l2 for p in l) : (0.0, 0.0)
+    if f.surface isa TorusSurface     # the tube may bulge beyond the face's edges
+        S = f.surface
+        e = S.R + S.r
+        return _FaceData(S, l2, _sub(S.c, (e, e, e)), _add(S.c, (e, e, e)), ur)
+    end
     if f.surface isa SphereSurface     # the face may bulge beyond its boundary
         S = f.surface
         return _FaceData(S, l2, _sub(S.c, (S.r, S.r, S.r)), _add(S.c, (S.r, S.r, S.r)), ur)
@@ -46,12 +51,22 @@ function _FaceData(s::Solid, f::Face)
     _FaceData(f.surface, l2, ntuple(k -> minimum(p -> p[k], pts) - m, 3), ntuple(k -> maximum(p -> p[k], pts) + m, 3), ur)
 end
 _overlap(a::_FaceData, b::_FaceData, tol) = all(k -> a.lo[k] <= b.hi[k] + tol && b.lo[k] <= a.hi[k] + tol, 1:3)
+# the box of one face lies strictly on one side of the other's plane
+function _apart(a::_FaceData, b::_FaceData, tol)
+    for (p, q) in ((a, b), (b, a))
+        p.surface isa PlaneSurface || continue
+        ds = [_sdist(p.surface, (x, y, z)) for x in (q.lo[1], q.hi[1]), y in (q.lo[2], q.hi[2]), z in (q.lo[3], q.hi[3])]
+        (all(>(tol), ds) || all(<(-tol), ds)) && return true
+    end
+    false
+end
 
-# images of a point of a cylinder in the unrolled domain of a face (whole turns apart)
+# images of a point of a surface of revolution in the unrolled domain of a face (whole
+# turns apart)
 function _images(fd::_FaceData, p::V3, tol)
-    S = fd.surface::CylinderSurface
-    u0, v = S.sense * S.r * _theta(S, p), _height(S, p)
-    T = 2π * S.r
+    S = fd.surface::_RevSurface
+    u0, v = S.sense * _uscale(S) * _theta(S, p), _vpar(S, p)
+    T = 2π * _uscale(S)
     lo, hi = fd.urange
     [(u0 + k * T, v) for k in floor(Int, (lo - u0) / T)-1:ceil(Int, (hi - u0) / T)+1 if lo - tol <= u0 + k * T <= hi + tol]
 end
@@ -154,11 +169,20 @@ function _probes(fd::_FaceData, K, tol)
     end
     lo, hi = fd.urange
     vlo, vhi = extrema(v for l in fd.loops2 for p in l for v in (p.a[2], p.b[2]))
-    if K isa _Line   # along the axis: vertical lines
-        return [_seg((q[1], vlo - R), (q[1], vhi + R)) for q in _images(fd, K.p, tol)]
+    if _ismeridian(S, K, tol)     # vertical lines
+        return [_seg((q[1], vlo - R), (q[1], vhi + R)) for q in _images(fd, _offaxis(S, K), tol)]
     end
-    v = _height(S, K.C.c)        # around the axis: a horizontal line
+    v = _vpar(S, _eval(K, 0.0))   # around the axis: a horizontal line
     [_seg((lo - R, v), (hi + R, v))]
+end
+
+# a curve along a meridian of a surface of revolution (a line, or a circle not about the axis)
+_ismeridian(S::_RevSurface, K, tol) = K isa _Line || !_isparallel(S, K.C, tol)
+# a point of such a curve off the axis (its images give the vertical line's u)
+function _offaxis(S::_RevSurface, K)
+    K isa _Circ && return _eval(K, 0.0)
+    q = _eval(K, 0.0)
+    _onaxis(S, q) ? _eval(K, _uscale(S)) : q
 end
 
 # 3D point of a point of the face's 2D domain
@@ -222,17 +246,18 @@ function _cut2d(fd::_FaceData, K, s1, s2, tol)
         return Piece(_to2d(fr, a3), _to2d(fr, b3), _to2d(fr, K.C.c), K.C.r, (ccw ? 1 : -1) * (s2 - s1))
     end
     m3 = _eval(K, (s1 + s2) / 2)
-    if K isa _Line
-        v1, v2 = _height(S, a3), _height(S, b3)
-        us = [q[1] for q in _images(fd, a3, tol)]
-        isempty(us) && (us = [S.sense * S.r * _theta(S, a3)])
+    k = _uscale(S)
+    if _ismeridian(S, K, tol)
+        v1, v2 = _vpar(S, a3), _vpar(S, b3)
+        us = [q[1] for q in _images(fd, m3, tol)]     # (the ends may be a cone's apex)
+        isempty(us) && (us = [S.sense * k * _theta(S, m3)])
         u = something(findfirst(u -> _locate((u, (v1 + v2) / 2), fd.loops2, tol) != :outside, us), 1)
         return _seg((us[u], v1), (us[u], v2))
     end
-    v = _height(S, a3)
-    du = S.sense * S.r * (s2 - s1) * sign(_dot(K.C.n, S.a))
+    v = _vpar(S, a3)
+    du = S.sense * k * (s2 - s1) * sign(_dot(K.C.n, S.a))
     us = [q[1] for q in _images(fd, a3, tol)]
-    isempty(us) && (us = [S.sense * S.r * _theta(S, a3)])
+    isempty(us) && (us = [S.sense * k * _theta(S, a3)])
     u = something(findfirst(u -> _locate((u + du / 2, v), fd.loops2, tol) != :outside, us), 1)
     _seg((us[u], v), (us[u] + du, v))
 end
@@ -257,7 +282,7 @@ function _boolean(A::Solid, B::Solid, op::Symbol)
     FA, FB = [_FaceData(A, f) for f in A.faces], [_FaceData(B, f) for f in B.faces]
     cutsA, cutsB = [Piece[] for _ in FA], [Piece[] for _ in FB]
     for (i, fa) in enumerate(A.faces), (j, fb) in enumerate(B.faces)
-        _overlap(FA[i], FB[j], tol) || continue
+        _overlap(FA[i], FB[j], tol) && !_apart(FA[i], FB[j], tol) || continue
         curves = _meet(fa.surface, fb.surface, tol)
         if curves === :coincident    # each face is split by the boundary of the other
             for l in fb.loops, e in l
@@ -312,12 +337,20 @@ function _lift(fd::_FaceData, p::Piece)
         n = _normal(S.plane)
         return (a, b, Circle3(_to3d(S, p.c), p.φ > 0 ? n : _mul(n, -1), p.r))
     end
-    t = 1e-9 * max(1.0, abs(p.a[1]), abs(p.a[2]), S.r)
+    k = _uscale(S)
+    t = 1e-9 * max(1.0, abs(p.a[1]), abs(p.a[2]), k)
     horizontal = abs(p.b[2] - p.a[2]) <= t
-    horizontal || abs(p.b[1] - p.a[1]) <= t || error("internal: an oblique curve on a cylinder")
-    horizontal || return (a, b, nothing)
-    dθ = S.sense * (p.b[1] - p.a[1]) / S.r
-    (a, b, Circle3(_add(S.c, _mul(S.a, p.a[2])), dθ > 0 ? S.a : _mul(S.a, -1), S.r))
+    horizontal || abs(p.b[1] - p.a[1]) <= t || error("internal: an oblique curve on a surface of revolution")
+    if !horizontal         # a meridian: a segment, or an arc of the tube's circle
+        S isa TorusSurface || return (a, b, nothing)
+        θ = S.sense * p.a[1] / k
+        n = _etheta(S, θ)
+        return (a, b, Circle3(_add(S.c, _mul(_erho(S, θ), S.R)), p.b[2] > p.a[2] ? _mul(n, -1) : n, S.r))
+    end
+    ρ, h = _meridian(S, p.a[2])
+    ρ <= 1e-9 * k && return (a, a, nothing)      # the degenerate parallel at an apex
+    dθ = S.sense * (p.b[1] - p.a[1]) / k
+    (a, b, Circle3(_add(S.c, _mul(S.a, h)), dθ > 0 ? S.a : _mul(S.a, -1), ρ))
 end
 
 function _collect!(out, S::Solid, FS, cuts, FO, keep, flip::Bool, tol)

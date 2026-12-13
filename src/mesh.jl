@@ -15,7 +15,7 @@ function triangulate(s::Solid; n::Int = 64)
     ix.pts, tris
 end
 
-_mesh!(tris, ix, s::Solid, f::Face, S::CylinderSurface, lps, n) = _cylmesh!(tris, ix, S, lps, n)
+_mesh!(tris, ix, s::Solid, f::Face, S::_RevSurface, lps, n) = _revmesh!(tris, ix, S, lps, n)
 function _mesh!(tris, ix, s::Solid, f::Face, S::PlaneSurface, lps, n)
             pts = V2[]
             idx = Vector{Int}[]
@@ -36,24 +36,32 @@ function _mesh!(tris, ix, s::Solid, f::Face, S::PlaneSurface, lps, n)
             end
 end
 
-# vertical strips of the unrolled cylinder, each cut into quads between its boundary pieces
-function _cylmesh!(tris, ix, S::CylinderSurface, lps, n)
+# vertical strips of the unrolled surface, each cut into quads between its boundary pieces
+# (and into rows where the meridian curves); triangles collapsed at an apex are dropped
+function _revmesh!(tris, ix, S::_RevSurface, lps, n)
     pieces = reduce(vcat, lps)
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
-    step = 2π * S.r / n
+    step = 2π * _uscale(S) / n
     us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / step) + 1)))]))
     vat(p, u) = p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
-    P(u, v) = get!(ix, _cylpoint(S, u, v))
+    P(u, v) = get!(ix, _revpoint(S, u, v))
+    tri!(a, b, c) = (a != b && b != c && a != c) && push!(tris, (a, b, c))
+    vs = _vstep(S, n)
     for k in 1:length(us)-1
         u0, u1 = us[k], us[k+1]
         u1 - u0 > 1e-12 * max(1.0, abs(u1)) || continue
         um = (u0 + u1) / 2
         cross = sort!([p for p in pieces if min(p.a[1], p.b[1]) < um < max(p.a[1], p.b[1])]; by = p -> vat(p, um))
         for j in 1:2:length(cross)-1
-            lo_, hi_ = cross[j], cross[j+1]
-            a, b = P(u0, vat(lo_, u0)), P(u1, vat(lo_, u1))
-            c, d = P(u1, vat(hi_, u1)), P(u0, vat(hi_, u0))
-            push!(tris, (a, b, c), (a, c, d))
+            l0, l1, h0, h1 = vat(cross[j], u0), vat(cross[j], u1), vat(cross[j+1], u0), vat(cross[j+1], u1)
+            m = isfinite(vs) ? max(1, ceil(Int, max(h0 - l0, h1 - l1) / vs)) : 1
+            for i in 1:m
+                t0, t1 = (i - 1) / m, i / m
+                a, b = P(u0, l0 + t0 * (h0 - l0)), P(u1, l1 + t0 * (h1 - l1))
+                c, d = P(u1, l1 + t1 * (h1 - l1)), P(u0, l0 + t1 * (h0 - l0))
+                tri!(a, b, c)
+                tri!(a, c, d)
+            end
         end
     end
 end

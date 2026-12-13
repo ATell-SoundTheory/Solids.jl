@@ -141,7 +141,7 @@ _frame(s::PlaneSurface) = _frame(s.plane)
 # the loops of a face as pieces in its 2D domain: the plane's frame, or the unrolled cylinder
 _loops2d(s::Solid, f::Face) = _loops2d(s, f, f.surface)
 _loops2d(s::Solid, f::Face, S::PlaneSurface) = [_planeloop(s, S, l) for l in f.loops]
-_loops2d(s::Solid, f::Face, S::CylinderSurface) = _cylloops(s, S, f.loops)
+_loops2d(s::Solid, f::Face, S::_RevSurface) = _revloops(s, S, f.loops)
 
 function _planeloop(s::Solid, S::PlaneSurface, l)
     fr = _frame(S)
@@ -155,29 +155,54 @@ function _planeloop(s::Solid, S::PlaneSurface, l)
     end
 end
 
-# Unroll loops on a cylinder by walking along them: segments run along the axis, arcs
-# around it. Holes are shifted by whole turns into the range of the outer loop.
-function _cylloops(s::Solid, S::CylinderSurface, loops)
+# a circle about the axis of a surface of revolution (rather than a meridian circle)
+_isparallel(S::_RevSurface, C::Circle3, tol) = abs(abs(_dot(C.n, S.a)) - 1) < 1e-9 && _norm(_radial(S, C.c)) <= tol
+_onaxis(S::_RevSurface, p::V3) = _norm(_radial(S, p)) <= 1e-9 * _uscale(S)
+
+# Unroll loops on a surface of revolution by walking along them: meridians (segments, or
+# arcs on tori) are vertical, parallels horizontal. At a cone's apex the walk moves along
+# the degenerate parallel to the next meridian. Holes are shifted by whole turns into the
+# range of the outer loop.
+function _revloops(s::Solid, S::_RevSurface, loops)
+    k_ = _uscale(S)
+    T = 2π * k_
     out = Vector{Piece}[]
-    for (k, l) in enumerate(loops)
+    for (k, l0) in enumerate(loops)
+        i0 = findfirst(e -> !_onaxis(S, s.vertices[e.a]), l0)
+        i0 === nothing && error("internal: a loop on the axis")
+        l = circshift(l0, 1 - i0)
         p0 = s.vertices[l[1].a]
-        u, v = S.sense * S.r * _theta(S, p0), _height(S, p0)
+        u, v = S.sense * k_ * _theta(S, p0), _vpar(S, p0)
         pieces = Piece[]
-        for e in l
+        for (j, e) in enumerate(l)
             q = s.vertices[e.b]
-            if e.k == 0
-                u2, v2 = u, _height(S, q)
-            else
+            if e.k != 0 && _isparallel(S, _circle(s, e), 1e-9 * k_)
                 dθ = sign(_dot(_arcnormal(s, e), S.a)) * _sweep(s, e)
-                u2, v2 = u + S.sense * S.r * dθ, v
+                u2, v2 = u + S.sense * k_ * dθ, v
+                push!(pieces, _seg((u, v), (u2, v2)))
+            else
+                u2, v2 = u, _vpar(S, q)
+                push!(pieces, _seg((u, v), (u2, v2)))
+                if _onaxis(S, q)
+                    nq = s.vertices[l[mod1(j + 1, length(l))].b]
+                    un = S.sense * k_ * _theta(S, nq)
+                    if v2 > v       # at the top, the loop runs back (to smaller u)
+                        un += T * floor((u - un) / T - 1e-9)
+                        un = u - un < 1e-9 * T ? un - T : un
+                    else
+                        un += T * ceil((u - un) / T + 1e-9)
+                        un - u < 1e-9 * T && (un += T)
+                    end
+                    push!(pieces, _seg((u2, v2), (un, v2)))
+                    u2 = un
+                end
             end
-            push!(pieces, _seg((u, v), (u2, v2)))
             u, v = u2, v2
         end
         if k > 1
             lo, hi = extrema(p -> p.a[1], out[1])
             m = sum(p -> p.a[1], pieces) / length(pieces)
-            shift = 2π * S.r * round(((lo + hi) / 2 - m) / (2π * S.r))
+            shift = T * round(((lo + hi) / 2 - m) / T)
             pieces = [_seg(_add(p.a, (shift, 0.0)), _add(p.b, (shift, 0.0))) for p in pieces]
         end
         push!(out, pieces)
@@ -186,7 +211,7 @@ function _cylloops(s::Solid, S::CylinderSurface, loops)
 end
 
 _to3d(S::PlaneSurface, q::V2) = _to3d(_frame(S), q)
-_to3d(S::CylinderSurface, q::V2) = _cylpoint(S, q[1], q[2])
+_to3d(S::_RevSurface, q::V2) = _revpoint(S, q[1], q[2])
 
 # --- topology ----------------------------------------------------------------------------
 
@@ -275,13 +300,17 @@ Base.isvalid(s::Solid) = isempty(check(s))
     volume(s) -> enclosed volume
     centroid(s) -> center of mass (x, y, z)
 
-Areas and volumes are exact for planar and cylindrical faces (circular segments, and
-Green's theorem on the unrolled cylinder); the centroid is computed from a fine mesh.
+Areas and volumes are exact for planar faces (circular segments), spheres (Gauss–Bonnet)
+and surfaces of revolution (Green's theorem in the unrolled domain, with closed-form
+integrals around the axis and Gauss quadrature along meridians, exact to rounding); the
+centroid is computed from a fine mesh.
 """
 area(s::Solid) = sum(f -> _facearea(s, f), s.faces; init = 0.0)
 _facearea(s::Solid, f::Face) = _facearea(s, f, f.surface)
-# the domains of planes and cylinders are isometric
-_facearea(s::Solid, f::Face, ::Union{PlaneSurface,CylinderSurface}) = sum(_area2, _loops2d(s, f); init = 0.0)
+# the domain of a plane is isometric
+_facearea(s::Solid, f::Face, ::PlaneSurface) = sum(_area2, _loops2d(s, f); init = 0.0)
+# on a surface of revolution dA = ρ(v)/k du dv; with ∂P/∂u = ρ/k, ∫∫ dA = ∮ P dv
+_facearea(s::Solid, f::Face, S::_RevSurface) = _revgreen((u, v) -> u * _meridian(S, v)[1] / _uscale(S), _loops2d(s, f))
 
 volume(s::Solid) = _volume(s, s.faces)
 
@@ -292,12 +321,27 @@ nsolids(s::Solid) = count(sh -> _volume(s, s.faces[sh]) > 0, shells(s))
 # divergence theorem: V = 1/3 ∑ ∫ x·n dA over the faces
 _volume(s::Solid, fs) = sum(f -> _facevolume(s, f, f.surface), fs; init = 0.0)
 _facevolume(s::Solid, f::Face, S::PlaneSurface) = -_offset(S.plane) * _facearea(s, f) / 3
-function _facevolume(s::Solid, f::Face, S::CylinderSurface)
-    # on the cylinder x·n = sense (c·ρ(θ) + r); with ∂P/∂u = x·n, ∫∫ x·n du dv = ∮ P dv
-    c1, c2 = _dot(S.c, S.e1), _dot(S.c, _e2(S))
-    P(u) = (θ = S.sense * u / S.r; S.r * (c1 * sin(θ) - c2 * cos(θ)) + S.sense * S.r * u)
-    sum(p -> _gauss(t -> P(p.a[1] + t * (p.b[1] - p.a[1])), 0, 1) * (p.b[2] - p.a[2]), reduce(vcat, _loops2d(s, f)); init = 0.0) / 3
+function _facevolume(s::Solid, f::Face, S::_RevSurface)
+    # x·n = sense ((c·e_ρ(θ) + ρ) m_ρ + (c·a + h) m_h) with the meridian normal m, and
+    # dA = ρ/k du dv: P(u, v) = ∫ x·n ρ/k du in closed form, then ∫∫ = ∮ P dv
+    k = _uscale(S)
+    c1, c2, ca = _dot(S.c, S.e1), _dot(S.c, _e2(S)), _dot(S.c, S.a)
+    function P(u, v)
+        (ρ, h), (mρ, mh) = _meridian(S, v), _mnormal(S, v)
+        θ = S.sense * u / k
+        mρ * ρ * (c1 * sin(θ) - c2 * cos(θ)) + S.sense * u / k * ((ca + h) * mh + ρ * mρ) * ρ
+    end
+    _revgreen(P, _loops2d(s, f)) / 3
 end
+
+# ∮ P dv over the loops (composite Gauss on each piece)
+_revgreen(P, lps) = sum(lps; init = 0.0) do l
+    sum(l; init = 0.0) do p
+        dv = p.b[2] - p.a[2]
+        dv == 0 ? 0.0 : dv * _gaussn(t -> P(p.a[1] + t * (p.b[1] - p.a[1]), p.a[2] + t * dv), 0.0, 1.0, 8)
+    end
+end
+_gaussn(f, a, b, n) = sum(k -> _gauss(f, a + (b - a) * (k - 1) / n, a + (b - a) * k / n), 1:n)
 
 # 5-point Gauss–Legendre quadrature on [a, b]
 const _GX = (-0.906179845938664, -0.538469310105683, 0.0, 0.538469310105683, 0.906179845938664)
@@ -323,6 +367,11 @@ function boundingbox(s::Solid)
     ps = [p for f in s.faces for l in f.loops for e in l for p in _samples(s, e, 256)]
     # spheres bulge beyond their boundaries: add their extreme points that lie on the face
     for f in s.faces
+        if f.surface isa TorusSurface     # tubes bulge beyond their edges: add mesh points
+            ix = _PointIndex{V3}(1e-9)
+            _mesh!(NTuple{3,Int}[], ix, s, f, f.surface, _loops2d(s, f), 128)
+            append!(ps, ix.pts)
+        end
         f.surface isa SphereSurface || continue
         S = f.surface
         l2 = _loops2d(s, f)

@@ -1,12 +1,21 @@
-# Surfaces carrying faces: planes and cylinders.
+# Surfaces carrying faces: planes and surfaces of revolution (cylinders here; cones and tori
+# in revolved.jl, spheres in sphere.jl).
 
 """
     Surface
 
-The geometry under a [`Face`](@ref): a [`PlaneSurface`](@ref) or a
-[`CylinderSurface`](@ref). Its normal points out of the solid.
+The geometry under a [`Face`](@ref): a [`PlaneSurface`](@ref), [`CylinderSurface`](@ref),
+[`ConeSurface`](@ref), [`SphereSurface`](@ref) or [`TorusSurface`](@ref). Its normal points
+out of the solid.
 """
 abstract type Surface end
+
+# Surfaces of revolution about an axis through `c` along `a`, with angles θ measured from
+# `e1`, unrolled to the plane (u, v) = (sense k θ, s): k = _uscale(S) > 0, and s the arc
+# length along the meridian curve (ρ(s), h(s)) in the half-plane of distance ρ from the axis
+# and height h along it. Parallels (circles about the axis) are horizontal lines, meridians
+# vertical ones, and the loops of faces are counterclockwise.
+abstract type _RevSurface <: Surface end
 
 """
     PlaneSurface(plane)
@@ -28,7 +37,7 @@ from the axis), with `sense = -1` outside (a hole).
 Faces are unrolled to the plane `(u, v) = (sense r θ, (p - c)·a)`, an isometry in which
 their loops are counterclockwise.
 """
-struct CylinderSurface <: Surface
+struct CylinderSurface <: _RevSurface
     c::V3
     a::V3
     e1::V3
@@ -36,8 +45,8 @@ struct CylinderSurface <: Surface
     sense::Int
 end
 
-_e2(s::CylinderSurface) = _cross(s.a, s.e1)
-axis(s::CylinderSurface) = PGA.Line(_point(s.c), _point(_add(s.c, s.a)))
+_e2(s::_RevSurface) = _cross(s.a, s.e1)
+axis(s::_RevSurface) = PGA.Line(_point(s.c), _point(_add(s.c, s.a)))
 plane(s::PlaneSurface) = s.plane
 
 # an orthonormal frame for a unit vector: e1 ⟂ n, deterministic
@@ -52,16 +61,26 @@ _flip(s::CylinderSurface) = CylinderSurface(s.c, s.a, s.e1, s.r, -s.sense)
 # signed distance (positive outside the solid) and the outward normal at a point
 _sdist(s::PlaneSurface, p::V3) = _sd(_abcd(s.plane), p)
 _normal_at(s::PlaneSurface, p::V3) = _normal(s.plane)
-_radial(s::CylinderSurface, p::V3) = (d = _sub(p, s.c); _sub(d, _mul(s.a, _dot(d, s.a))))
+_radial(s::_RevSurface, p::V3) = (d = _sub(p, s.c); _sub(d, _mul(s.a, _dot(d, s.a))))
 _sdist(s::CylinderSurface, p::V3) = s.sense * (_norm(_radial(s, p)) - s.r)
+_vstep(s::CylinderSurface, n) = Inf
 _normal_at(s::CylinderSurface, p::V3) = _mul(_unit(_radial(s, p)), s.sense)
 
-_theta(s::CylinderSurface, p::V3) = (d = _sub(p, s.c); atan(_dot(d, _e2(s)), _dot(d, s.e1)))
-_height(s::CylinderSurface, p::V3) = _dot(_sub(p, s.c), s.a)
-function _cylpoint(s::CylinderSurface, u::Real, v::Real)
-    θ = s.sense * u / s.r
-    _add(s.c, _add(_mul(s.a, v), _add(_mul(s.e1, s.r * cos(θ)), _mul(_e2(s), s.r * sin(θ)))))
+_theta(s::_RevSurface, p::V3) = (d = _sub(p, s.c); atan(_dot(d, _e2(s)), _dot(d, s.e1)))
+_height(s::_RevSurface, p::V3) = _dot(_sub(p, s.c), s.a)
+_erho(s::_RevSurface, θ) = _add(_mul(s.e1, cos(θ)), _mul(_e2(s), sin(θ)))
+_etheta(s::_RevSurface, θ) = _add(_mul(s.e1, -sin(θ)), _mul(_e2(s), cos(θ)))
+# the point at (u, v) of the unrolled domain
+function _revpoint(s::_RevSurface, u::Real, v::Real)
+    ρ, h = _meridian(s, v)
+    _add(s.c, _add(_mul(s.a, h), _mul(_erho(s, s.sense * u / _uscale(s)), ρ)))
 end
+# the angle-independent part of the domain map: for a cylinder ρ = r, h = v, the meridian
+# normal (pointing away from the axis for sense = +1) is (1, 0), and ∫ρ dv = r v
+_uscale(s::CylinderSurface) = s.r
+_vpar(s::CylinderSurface, p::V3) = _height(s, p)
+_meridian(s::CylinderSurface, v) = (s.r, Float64(v))
+_mnormal(s::CylinderSurface, v) = (1.0, 0.0)
 
 # :same or :opposite if two surfaces coincide (as sets), else nothing
 function _coincident(p::PlaneSurface, q::PlaneSurface, tol)
