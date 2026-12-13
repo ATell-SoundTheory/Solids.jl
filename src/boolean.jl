@@ -125,7 +125,11 @@ function _meet(P::PlaneSurface, C::CylinderSurface, tol)
         h = sqrt(max(C.r^2 - d^2, 0.0))
         return [_Line(_add(foot, _mul(w, h)), C.a), _Line(_sub(foot, _mul(w, h)), C.a)]
     end
-    _unsupported("a plane at an oblique angle to a cylinder axis (elliptic intersection)")
+    # an ellipse around the meet of axis and plane: the semi-axis r across the axis, r/|n·a|
+    # along the steepest line of the plane
+    O = _coords(PGA.meet(axis(C), P.plane))
+    w = _unit(_cross(C.a, n))
+    [_Circ(Circle3(O, n, C.r / abs(na), _unit(_cross(n, w)), C.r))]
 end
 _meet(C::CylinderSurface, P::PlaneSurface, tol) = _meet(P, C, tol)
 function _meet(A::CylinderSurface, B::CylinderSurface, tol)
@@ -163,12 +167,18 @@ function _probes(fd::_FaceData, K, tol)
     end
     if S isa PlaneSurface
         fr = _frame(S)
-        K isa _Line || return [_arcpiece(_to2d(fr, K.C.c), K.C.r, 0.0, 2π)]
+        K isa _Line || return [_isellipse(K.C) ? _ellpiece2d(fr, K.C, 0.0, 2π) : _arcpiece(_to2d(fr, K.C.c), K.C.r, 0.0, 2π)]
         sc = _par(K, _mul(_add(fd.lo, fd.hi), 0.5))
         return [_seg(_to2d(fr, _eval(K, sc - R)), _to2d(fr, _eval(K, sc + R)))]
     end
     lo, hi = fd.urange
     vlo, vhi = extrema(v for l in fd.loops2 for p in l for v in (p.a[2], p.b[2]))
+    if K isa _Circ && _isellipse(K.C)     # a sine curve across the face
+        x = _eval(K, 0.0)
+        q = _ellsine(S, K.C, S.sense * _uscale(S) * _theta(S, x), 0.0, 1.0)
+        ta, tb = minmax((lo - R - q.g.p0[1]) / q.g.l[1], (hi + R - q.g.p0[1]) / q.g.l[1])
+        return [_trigpiece(q.g.p0, q.g.u, q.g.w, q.g.l, ta, tb)]
+    end
     if _ismeridian(S, K, tol)     # vertical lines
         return [_seg((q[1], vlo - R), (q[1], vhi + R)) for q in _images(fd, _offaxis(S, K), tol)]
     end
@@ -242,11 +252,23 @@ function _cut2d(fd::_FaceData, K, s1, s2, tol)
     if S isa PlaneSurface
         fr = _frame(S)
         K isa _Line && return _seg(_to2d(fr, a3), _to2d(fr, b3))
+        if _isellipse(K.C)
+            q = _ellpiece2d(fr, K.C, s1, s2 - s1)
+            return Piece(_to2d(fr, a3), _to2d(fr, b3), q.c, q.r, q.φ, q.g)
+        end
         ccw = _dot(K.C.n, _normal(S.plane)) > 0
         return Piece(_to2d(fr, a3), _to2d(fr, b3), _to2d(fr, K.C.c), K.C.r, (ccw ? 1 : -1) * (s2 - s1))
     end
     m3 = _eval(K, (s1 + s2) / 2)
     k = _uscale(S)
+    if K isa _Circ && _isellipse(K.C)
+        us = [q[1] for q in _images(fd, a3, tol)]
+        isempty(us) && (us = [S.sense * k * _theta(S, a3)])
+        cands = [_ellsine(S, K.C, u, s1, s2) for u in us]
+        i = something(findfirst(q -> _locate(_mid(q), fd.loops2, tol) != :outside, cands), 1)
+        q = cands[i]
+        return Piece((us[i], _vpar(S, a3)), (q.b[1], _vpar(S, b3)), q.c, q.r, q.φ, q.g)
+    end
     if _ismeridian(S, K, tol)
         v1, v2 = _vpar(S, a3), _vpar(S, b3)
         us = [q[1] for q in _images(fd, m3, tol)]     # (the ends may be a cone's apex)
@@ -262,12 +284,36 @@ function _cut2d(fd::_FaceData, K, s1, s2, tol)
     _seg((us[u], v), (us[u] + du, v))
 end
 
+# The cut pieces of a curve in a face's domain: on a face around a whole turn of a surface
+# of revolution, a piece running past the seam is split there and its part beyond the seam
+# moved by a turn.
+function _cutwrap(fd::_FaceData, K, s1, s2, tol)
+    p = _cut2d(fd, K, s1, s2, tol)
+    S = fd.surface
+    S isa _RevSurface || return [p]
+    T = 2π * _uscale(S)
+    lo, hi = fd.urange
+    abs(hi - lo - T) <= 1e3 * tol || return [p]
+    ua, ub = p.a[1], p.b[1]
+    out = Piece[]
+    for q in _split(p, [(x - ua) / (ub - ua) for x in (lo, hi) if min(ua, ub) + tol < x < max(ua, ub) - tol])
+        m = (q.a[1] + q.b[1]) / 2
+        shift = m > hi ? -T : m < lo ? T : 0.0
+        push!(out, shift == 0 ? q : _shiftu(q, shift))
+    end
+    out
+end
+function _shiftu(q::Piece, d)
+    g = q.g
+    Piece(_add(q.a, (d, 0.0)), _add(q.b, (d, 0.0)), q.c, q.r, q.φ, _isgen(q) ? _Trig(_add(g.p0, (d, 0.0)), g.u, g.w, g.l, g.t0) : g)
+end
+
 # a coedge of a solid as a curve with a parameter range
 function _curve(s::Solid, e::Coedge)
     a, b = s.vertices[e.a], s.vertices[e.b]
     e.k == 0 && return (_Line(a, _unit(_sub(b, a))), 0.0, _norm(_sub(b, a)))
     C = _circle(s, e)
-    K = _Circ(Circle3(C.c, _arcnormal(s, e), C.r))
+    K = _Circ(_withnormal(C, _arcnormal(s, e)))
     θ = _par(K, a)
     (K, θ, θ + _sweep(s, e))
 end
@@ -287,17 +333,17 @@ function _boolean(A::Solid, B::Solid, op::Symbol)
         if curves === :coincident    # each face is split by the boundary of the other
             for l in fb.loops, e in l
                 K, s1, s2 = _curve(B, e)
-                push!(cutsA[i], _cut2d(FA[i], K, s1, s2, tol))
+                append!(cutsA[i], _cutwrap(FA[i], K, s1, s2, tol))
             end
             for l in fa.loops, e in l
                 K, s1, s2 = _curve(A, e)
-                push!(cutsB[j], _cut2d(FB[j], K, s1, s2, tol))
+                append!(cutsB[j], _cutwrap(FB[j], K, s1, s2, tol))
             end
             continue
         end
         for K in curves, (s1, s2) in _overlaps(_hits(FA[i], K, tol), _hits(FB[j], K, tol), _periodic(K))
-            push!(cutsA[i], _cut2d(FA[i], K, s1, s2, tol))
-            push!(cutsB[j], _cut2d(FB[j], K, s1, s2, tol))
+            append!(cutsA[i], _cutwrap(FA[i], K, s1, s2, tol))
+            append!(cutsB[j], _cutwrap(FB[j], K, s1, s2, tol))
         end
     end
     keepA, keepB, flipB = _KEEP[op]
@@ -311,8 +357,8 @@ end
 # about its normal from a to b; a full circle if a == b).
 const _E3 = Tuple{V3,V3,Union{Nothing,Circle3}}
 
-_e3(s::Solid, e::Coedge) = (s.vertices[e.a], s.vertices[e.b], e.k == 0 ? nothing : (C = _circle(s, e); Circle3(C.c, _arcnormal(s, e), C.r)))
-_reverse3((a, b, C)::_E3) = (b, a, C === nothing ? nothing : Circle3(C.c, _mul(C.n, -1), C.r))
+_e3(s::Solid, e::Coedge) = (s.vertices[e.a], s.vertices[e.b], e.k == 0 ? nothing : _withnormal(_circle(s, e), _arcnormal(s, e)))
+_reverse3((a, b, C)::_E3) = (b, a, C === nothing ? nothing : _withnormal(C, _mul(C.n, -1)))
 
 function _lift(fd::_FaceData, p::Piece)
     S = fd.surface
@@ -330,6 +376,22 @@ function _lift(fd::_FaceData, p::Piece)
         t2, h = _tangent(p, 0.0), 1e-6 * S.r
         t3 = _sub(_lift(fd, _add(p.a, _mul(t2, h))), _lift(fd, _sub(p.a, _mul(t2, h))))
         _dot(_cross(_sub(a, C.c), t3), C.n) < 0 && (C = Circle3(C.c, _mul(C.n, -1), C.r))
+        return (a, b, C)
+    end
+    if _isgen(p)       # an ellipse: in a plane from its axes, on a cylinder through the section plane
+        if S isa PlaneSurface
+            fr = _frame(S)
+            O = _to3d(fr, p.g.p0)
+            E1, E2 = _sub(_to3d(fr, _add(p.g.p0, p.g.u)), O), _sub(_to3d(fr, _add(p.g.p0, p.g.w)), O)
+            C = Circle3(O, _unit(_cross(E1, E2)), _norm(E1), _unit(E1), _norm(E2))
+        else
+            q = [_lift(fd, _q(p.g, p.g.t0 + t)) for t in (0.0, 2π / 3, 4π / 3)]
+            C = only(_meet(PlaneSurface(_plane(_unit(_cross(_sub(q[2], q[1]), _sub(q[3], q[1]))), q[1])), S, 0.0)).C
+        end
+        τ = p.g.t0
+        h = 1e-6
+        t3 = _sub(_lift(fd, _q(p.g, τ + h * sign(p.φ))), _lift(fd, _q(p.g, τ - h * sign(p.φ))))
+        _dot(_cross(_sub(a, C.c), t3), C.n) < 0 && (C = _withnormal(C, _mul(C.n, -1)))
         return (a, b, C)
     end
     if S isa PlaneSurface
@@ -402,11 +464,12 @@ end
 
 function _circleid!(cs::Vector{Circle3}, C::Circle3, tol)
     for (k, D) in enumerate(cs)
-        abs(C.r - D.r) <= tol && _norm(_sub(C.c, D.c)) <= tol || continue
+        abs(C.r - D.r) <= tol && abs(C.r2 - D.r2) <= tol && _norm(_sub(C.c, D.c)) <= tol || continue
+        _isellipse(C) && abs(abs(_dot(C.e1, D.e1)) - 1) > 1e-9 && continue
         d = _dot(C.n, D.n)
         abs(d) > 1 - 1e-9 && return d > 0 ? k : -k
     end
-    push!(cs, Circle3(C.c, _unit(C.n), C.r))
+    push!(cs, _withnormal(C, _unit(C.n)))
     length(cs)
 end
 
@@ -472,7 +535,7 @@ function _heal(s::Solid, tol)
                     for v in used
                         (v == e.a || v == e.b) && continue
                         d = _sub(V[v], C.c)
-                        abs(_norm(d) - C.r) <= tol && abs(_dot(d, C.n)) <= tol || continue
+                        _oncurve(C, V[v], tol) || continue
                         f = mod(sign(e.k) * (_cangle(C, V[v]) - θa), 2π) / φ
                         1e-12 < f < 1 - 1e-12 && push!(mids, (f, v))
                     end

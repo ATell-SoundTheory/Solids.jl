@@ -22,7 +22,7 @@ function _mesh!(tris, ix, s::Solid, f::Face, S::PlaneSurface, lps, n)
             for l in lps
                 ring = Int[]
                 for p in l
-                    m = _isarc(p) ? max(1, ceil(Int, n * abs(p.φ) / 2π)) : 1
+                    m = _isarc(p) || _isgen(p) ? max(1, ceil(Int, n * abs(p.φ) / 2π)) : 1
                     for k in 0:m-1
                         push!(pts, _at(p, k / m))
                         push!(ring, length(pts))
@@ -43,7 +43,7 @@ function _revmesh!(tris, ix, S::_RevSurface, lps, n)
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
     step = 2π * _uscale(S) / n
     us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / step) + 1)))]))
-    vat(p, u) = p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
+    vat(p, u) = _isgen(p) ? _q(p.g, (u - p.g.p0[1]) / p.g.l[1])[2] : p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
     P(u, v) = get!(ix, _revpoint(S, u, v))
     tri!(a, b, c) = (a != b && b != c && a != c) && push!(tris, (a, b, c))
     vs = _vstep(S, n)

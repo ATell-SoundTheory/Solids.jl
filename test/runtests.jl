@@ -10,7 +10,8 @@ zaxis = P3.Line(P3.Point(0, 0, 0), P3.Point(0, 0, 1))
 
 # A box (corners lo, hi), a vertical cylinder (base center lo, radius hi[1], height hi[2])
 # a sphere (center lo, radius hi[1]), a cone (base center lo, radii hi[1], hi[2], height
-# hi[3]) or a torus (center lo, radii hi[1] > hi[2]),
+# hi[3]), a torus (center lo, radii hi[1] > hi[2]) or a tilted box (corners lo, hi, turned
+# by θ about the axis along p through its center: kind :tbox),
 # turned by θ about the vertical axis through p, moved by t, then turned about the axis
 # through the origin along u by φ (the same for both operands, so that cylinder axes stay
 # parallel and planes meet them at right angles or in parallel).
@@ -26,11 +27,18 @@ struct Spec
 end
 
 function ours(s::Spec)
+    s.kind == :tbox && return tbox(s)
     b = s.kind == :box ? box(s.lo, s.hi) : s.kind == :cyl ? cylinder(s.lo, s.hi[1], s.hi[2]) :
         s.kind == :sph ? sphere(s.lo, s.hi[1]) : s.kind == :cone ? cone(s.hi...; at = P3.translation(s.lo...)) :
         s.kind == :torus ? torus(s.hi[1], s.hi[2]; at = P3.translation(s.lo...)) : rrect(s)
     s.kind == :rrect || (b = rotate(b, P3.Line(P3.Point(s.p...), P3.Point((s.p .+ (0, 0, 1))...)), s.θ))
     b = translate(b, s.t...)
+    s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
+end
+
+function tbox(s::Spec)
+    m = (s.lo .+ s.hi) ./ 2
+    b = translate(rotate(box(s.lo, s.hi), P3.Line(P3.Point(m...), P3.Point((m .+ s.p)...)), s.θ), s.t...)
     s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
 end
 
@@ -44,6 +52,13 @@ function rrect(s::Spec)
 end
 
 function occt(s::Spec)
+    if s.kind == :tbox
+        tag = gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...)
+        gmsh.model.occ.rotate([(3, tag)], ((s.lo .+ s.hi) ./ 2)..., s.p..., s.θ)
+        gmsh.model.occ.translate([(3, tag)], s.t...)
+        s.φ == 0 || gmsh.model.occ.rotate([(3, tag)], 0, 0, 0, s.u..., s.φ)
+        return tag
+    end
     tag = if s.kind == :box
         gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...)
     elseif s.kind == :cyl
@@ -109,6 +124,15 @@ function randsphpair(g)
         Spec(:box, lo, lo .+ rvec(g, 0.5, 2), (0.0, 0.0, 0.0), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ)
     end
     one(), one()
+end
+
+# a cylinder and a box at any angle (cut in ellipses), or two parallel cylinders, or two boxes
+function randoblpair(g)
+    u, φ = rvec(g, -1, 1), rnd(g, 0, 2π)
+    cyl() = Spec(:cyl, rvec(g, -0.5, 0.5) .- (0, 0, 1), (rnd(g, 0.3, 1.2), rnd(g, 0.5, 2.5), 0.0), (0.0, 0.0, 0.0), 0.0, rvec(g, -0.5, 0.5), u, φ)
+    tb() = (lo = rvec(g, -1, 0); Spec(:tbox, lo, lo .+ rvec(g, 0.5, 2), rvec(g, -1, 1), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ))
+    x = next!(g)
+    x < 0.4 ? (cyl(), tb()) : x < 0.8 ? (tb(), cyl()) : x < 0.9 ? (cyl(), cyl()) : (tb(), tb())
 end
 
 # two operands about the z axis (cylinders, cones, spheres, tori; boxes whose side faces
@@ -236,9 +260,9 @@ end
     @test volume(setdiff(M(plate), M(cylinder((0, 0, -1), 1, 3)))) ≈ 36 - π
     m = mirror(drilled, P3.Plane(1, 1, 0, -2))
     @test isvalid(m) && volume(m) ≈ 36 - π
-    # not supported yet: elliptic and quartic intersection curves
+    # a tilted hole: elliptic edges (removing π r² / cos α); not supported yet: quartic curves
     tilt = rotate(cylinder((0, 0, -1), 1, 3), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), 0.3)
-    @test_throws ArgumentError setdiff(plate, tilt)
+    @test volume(setdiff(plate, tilt)) ≈ 36 - π / cos(0.3)
     cross = rotate(cylinder((0, 0, -2), 0.5, 4), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), π / 2)
     @test_throws ArgumentError cylinder((0, 0, -2), 1, 4) ∪ cross
     # meshes follow the surfaces
@@ -343,6 +367,37 @@ end
     @test volume(ours(s1) ∪ ours(s2)) ≈ 4π / 3 * (1.242582630551731^3 + 1.20764607869331^3) - I
 end
 
+@testset "ellipses" begin
+    X(y, z) = P3.Line(P3.Point(0, y, z), P3.Point(1, y, z))
+    cut(α) = rotate(box((-3, -3, -2), (3, 3, 2)), X(0, 2), α)        # below a plane through (0, 0, 2)
+    c = cylinder((0, 0, 0), 1, 4)
+    h = c ∩ cut(0.5)
+    @test isvalid(h) && volume(h) ≈ 2π && area(h) ≈ 5π + π / cos(0.5)
+    @test count(C -> C.r2 != C.r, h.circles) == 1                      # one ellipse edge
+    pts, tris = triangulate(h)
+    @test isapprox(sum(t -> Solids._dot(pts[t[1]], Solids._cross(pts[t[2]], pts[t[3]])), tris) / 6, 2π; rtol = 0.01)
+    steep = c ∩ cut(1.2)                                                 # the ellipse leaves through the caps
+    @test isvalid(steep) && volume(steep) ≈ 2π
+    @test volume(setdiff(c, cut(0.5))) ≈ 2π
+    plate(α) = rotate(box((-3, -3, -0.5), (3, 3, 0.5)), X(0, 0), α)
+    @test volume(setdiff(plate(0.4), cylinder((0, 0, -3), 0.8, 6))) ≈ 36 - 0.64π / cos(0.4)
+    @test volume(plate(0.4) ∪ cylinder((0, 0, -3), 0.8, 6)) ≈ 36 + 0.64π * (6 - 1 / cos(0.4))
+    tube = setdiff(cylinder((0, 0, 0), 1, 4), cylinder((0, 0, -1), 0.5, 6))
+    @test volume(setdiff(tube, cut(0.5))) ≈ 1.5π
+    m = rotate(translate(h, 1, 2, 3), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 2, 3)), 1.1)
+    @test isvalid(m) && volume(m) ≈ 2π && volume(mirror(h, P3.Plane(1, 1, 0, -2))) ≈ 2π
+    # random tilted boxes and cylinders: inclusion–exclusion (U + I = A + B, D + I = A)
+    g = LCG(0x0b11)
+    for _ in 1:25
+        a, b = randoblpair(g)
+        sa, sb = ours(a), ours(b)
+        U, I, D = sa ∪ sb, sa ∩ sb, setdiff(sa, sb)
+        A, B = volume(sa), volume(sb)
+        @test isvalid(U) && isvalid(I) && isvalid(D)
+        @test isapprox(volume(U) + volume(I), A + B; rtol = 1e-9) && isapprox(volume(D) + volume(I), A; rtol = 1e-9, atol = 1e-12)
+    end
+end
+
 @testset "revolutions" begin
     frustum(r1, r2, h) = π * h * (r1^2 + r1 * r2 + r2^2) / 3
     k = cone(2, 1, 3)
@@ -409,12 +464,16 @@ end
                         (R((0, 0, 0), (10, 6, 3), 2), R((4, -1, 1), (4, 8, 1), 1.5))])     # crossing
         append!(cases, [randpair(g) for _ in 1:20])
         append!(cases, filter(c -> !(c[1].kind == c[2].kind == :box), [randrevpair(g) for _ in 1:30]))
+        # OpenCASCADE integrates faces trimmed by ellipses to about 1e-7
+        nexact = length(cases)
+        append!(cases, [randoblpair(g) for _ in 1:20])
         for (k, (a, b)) in enumerate(cases), op in (:union, :intersection, :difference)
             V, A, n = occt_result(op, a, b)
+            rt = k > nexact ? 1e-6 : 1e-8
             sa, sb = ours(a), ours(b)
             r = op == :union ? sa ∪ sb : op == :intersection ? sa ∩ sb : setdiff(sa, sb)
-            ok = isvalid(r) && isapprox(volume(r), V; rtol = 1e-8, atol = 1e-10) &&
-                 isapprox(area(r), A; rtol = 1e-8, atol = 1e-10) && nsolids(r) == n
+            ok = isvalid(r) && isapprox(volume(r), V; rtol = rt, atol = 1e-10) &&
+                 isapprox(area(r), A; rtol = rt, atol = 1e-10) && nsolids(r) == n
             ok || @info "mismatch" k op volume(r) V area(r) A nsolids(r) n
             @test ok
         end

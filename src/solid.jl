@@ -3,14 +3,33 @@
 
 """
     Circle3(c, n, r)
+    Circle3(c, n, r, e1, r2)
 
-A circle in space: center `c`, unit normal `n` and radius `r`. Arcs on it run
-counterclockwise about `n` (or about `-n`, see [`Coedge`](@ref)).
+A circle in space: center `c`, unit normal `n` and radius `r`; or an ellipse with the
+semi-axis `r` along the unit vector `e1 ⟂ n` and `r2` along `n × e1`. Points are
+`c + r cos t e1 + r2 sin t (n × e1)`, and arcs run counterclockwise about `n` (or about
+`-n`, see [`Coedge`](@ref)).
 """
 struct Circle3
     c::V3
     n::V3
     r::Float64
+    e1::V3
+    r2::Float64
+end
+Circle3(c::V3, n::V3, r::Real) = Circle3(c, n, Float64(r), _perp(n), Float64(r))
+_isellipse(C::Circle3) = C.r2 != C.r
+# the same curve with the normal n (±C.n): the parameter runs the other way if flipped
+_withnormal(C::Circle3, n::V3) = _isellipse(C) ? Circle3(C.c, n, C.r, C.e1, C.r2) : Circle3(C.c, n, C.r)
+# the curve moved by a map of points and directions
+_movecurve(C::Circle3, P, D, n::V3) = _isellipse(C) ? Circle3(P(C.c), n, C.r, _unit(D(C.e1)), C.r2) : Circle3(P(C.c), n, C.r)
+# whether p lies on the curve (within tol)
+function _oncurve(C::Circle3, p::V3, tol)
+    d = _sub(p, C.c)
+    abs(_dot(d, C.n)) <= tol || return false
+    _isellipse(C) || return abs(_norm(d) - C.r) <= tol
+    e1, e2 = _circleframe(C)
+    abs(hypot(_dot(d, e1) / C.r, _dot(d, e2) / C.r2) - 1) * min(C.r, C.r2) <= tol
 end
 
 """
@@ -110,12 +129,9 @@ end
 
 _circle(s::Solid, e::Coedge) = s.circles[abs(e.k)]
 _arcnormal(s::Solid, e::Coedge) = _mul(_circle(s, e).n, sign(e.k))
-function _circleframe(C::Circle3)
-    e1 = _perp(C.n)
-    e1, _cross(C.n, e1)
-end
-_cangle(C::Circle3, p::V3) = ((e1, e2) = _circleframe(C); d = _sub(p, C.c); atan(_dot(d, e2), _dot(d, e1)))
-_cpoint(C::Circle3, θ) = ((e1, e2) = _circleframe(C); _add(C.c, _add(_mul(e1, C.r * cos(θ)), _mul(e2, C.r * sin(θ)))))
+_circleframe(C::Circle3) = (C.e1, _cross(C.n, C.e1))
+_cangle(C::Circle3, p::V3) = ((e1, e2) = _circleframe(C); d = _sub(p, C.c); atan(_dot(d, e2) / C.r2, _dot(d, e1) / C.r))
+_cpoint(C::Circle3, θ) = ((e1, e2) = _circleframe(C); _add(C.c, _add(_mul(e1, C.r * cos(θ)), _mul(e2, C.r2 * sin(θ)))))
 
 # the sweep (> 0) of an arc coedge about its own normal
 function _sweep(s::Solid, e::Coedge)
@@ -150,13 +166,17 @@ function _planeloop(s::Solid, S::PlaneSurface, l)
         a, b = _to2d(fr, s.vertices[e.a]), _to2d(fr, s.vertices[e.b])
         e.k == 0 && return _seg(a, b)
         C = _circle(s, e)
+        if _isellipse(C)
+            q = _ellpiece2d(fr, C, _cangle(C, s.vertices[e.a]), sign(e.k) * _sweep(s, e))
+            return Piece(a, b, q.c, q.r, q.φ, q.g)
+        end
         ccw = _dot(_arcnormal(s, e), n) > 0
         Piece(a, b, _to2d(fr, C.c), C.r, (ccw ? 1 : -1) * _sweep(s, e))
     end
 end
 
 # a circle about the axis of a surface of revolution (rather than a meridian circle)
-_isparallel(S::_RevSurface, C::Circle3, tol) = abs(abs(_dot(C.n, S.a)) - 1) < 1e-9 && _norm(_radial(S, C.c)) <= tol
+_isparallel(S::_RevSurface, C::Circle3, tol) = !_isellipse(C) && abs(abs(_dot(C.n, S.a)) - 1) < 1e-9 && _norm(_radial(S, C.c)) <= tol
 _onaxis(S::_RevSurface, p::V3) = _norm(_radial(S, p)) <= 1e-9 * _uscale(S)
 
 # Unroll loops on a surface of revolution by walking along them: meridians (segments, or
@@ -176,7 +196,13 @@ function _revloops(s::Solid, S::_RevSurface, loops)
         pieces = Piece[]
         for (j, e) in enumerate(l)
             q = s.vertices[e.b]
-            if e.k != 0 && _isparallel(S, _circle(s, e), 1e-9 * k_)
+            if e.k != 0 && _isellipse(_circle(s, e))      # a plane section of a cylinder
+                C = _circle(s, e)
+                t0 = _cangle(C, s.vertices[e.a])
+                q = _ellsine(S, C, u, t0, t0 + sign(e.k) * _sweep(s, e))
+                u2, v2 = q.b[1], _vpar(S, s.vertices[e.b])
+                push!(pieces, Piece((u, v), (u2, v2), q.c, q.r, q.φ, q.g))
+            elseif e.k != 0 && _isparallel(S, _circle(s, e), 1e-9 * k_)
                 dθ = sign(_dot(_arcnormal(s, e), S.a)) * _sweep(s, e)
                 u2, v2 = u + S.sense * k_ * dθ, v
                 push!(pieces, _seg((u, v), (u2, v2)))
@@ -203,12 +229,30 @@ function _revloops(s::Solid, S::_RevSurface, loops)
             lo, hi = extrema(p -> p.a[1], out[1])
             m = sum(p -> p.a[1], pieces) / length(pieces)
             shift = T * round(((lo + hi) / 2 - m) / T)
-            pieces = [_seg(_add(p.a, (shift, 0.0)), _add(p.b, (shift, 0.0))) for p in pieces]
+            pieces = [_shiftu(p, shift) for p in pieces]
         end
         push!(out, pieces)
     end
     out
 end
+
+# an ellipse arc in a plane's frame, from parameter t0 over the signed sweep φ
+_dir2d((o, u, v), d::V3) = (_dot(d, u), _dot(d, v))
+function _ellpiece2d(fr, C::Circle3, t0, φ)
+    e1, e2 = _circleframe(C)
+    _trigpiece(_to2d(fr, C.c), _mul(_dir2d(fr, e1), C.r), _mul(_dir2d(fr, e2), C.r2), (0.0, 0.0), t0, t0 + φ)
+end
+# An ellipse centered on a cylinder's axis, unrolled: θ is linear in the ellipse parameter
+# (u = u0 at t0) and the height a sine curve.
+function _ellsine(S::CylinderSurface, C::Circle3, u0, t0, t1)
+    e1, e2 = _circleframe(C)
+    E1, E2 = _mul(e1, C.r), _mul(e2, C.r2)
+    σ = sign(_dot(_cross(E1, E2), S.a))
+    l = S.sense * S.r * σ
+    v0 = _height(S, C.c)
+    _trigpiece((u0 - l * t0, v0), (0.0, C.r * _dot(e1, S.a)), (0.0, C.r2 * _dot(e2, S.a)), (l, 0.0), t0, t1)
+end
+_ellsine(S::_RevSurface, C, u0, t0, t1) = error("internal: an ellipse on a cone or torus")
 
 _to3d(S::PlaneSurface, q::V2) = _to3d(_frame(S), q)
 _to3d(S::_RevSurface, q::V2) = _revpoint(S, q[1], q[2])
@@ -284,7 +328,7 @@ function check(s::Solid; tol = 1e3 * _tol(s))
         for l in f.loops, e in l
             e.k == 0 && continue
             C = _circle(s, e)
-            any(v -> abs(_norm(_sub(s.vertices[v], C.c)) - C.r) > tol, (e.a, e.b)) &&
+            any(v -> !_oncurve(C, s.vertices[v], tol), (e.a, e.b)) &&
                 push!(problems, "arc $(e.a)→$(e.b) does not end on its circle")
         end
     end
@@ -337,6 +381,13 @@ end
 # ∮ P dv over the loops (composite Gauss on each piece)
 _revgreen(P, lps) = sum(lps; init = 0.0) do l
     sum(l; init = 0.0) do p
+        if _isgen(p)
+            return p.φ * _gaussn(0.0, 1.0, 16 * max(4, ceil(Int, abs(p.φ) / (π / 8)))) do t
+                τ = _tof(p, t)
+                x = _q(p.g, τ)
+                P(x[1], x[2]) * _dq(p.g, τ)[2]
+            end
+        end
         dv = p.b[2] - p.a[2]
         dv == 0 ? 0.0 : dv * _gaussn(t -> P(p.a[1] + t * (p.b[1] - p.a[1]), p.a[2] + t * dv), 0.0, 1.0, 8)
     end
@@ -402,7 +453,7 @@ Move a solid by a PGA3D motor (any composition of rotations and translations): v
 circles and surfaces are transformed by the sandwich product.
 """
 function transform(s::Solid, M::PGA.Motor)
-    Solid([_move(M, p) for p in s.vertices], [Circle3(_move(M, C.c), _unit(_dir(M, C.n)), C.r) for C in s.circles],
+    Solid([_move(M, p) for p in s.vertices], [_movecurve(C, p -> _move(M, p), d -> _dir(M, d), _unit(_dir(M, C.n))) for C in s.circles],
           [Face(_transform(f.surface, M), f.loops) for f in s.faces])
 end
 (M::PGA.Motor)(s::Solid) = transform(s, M)
@@ -420,6 +471,6 @@ rotate(s::Solid, axis::PGA.Line, θ) = transform(s, PGA.rotation(axis, θ))
 function mirror(s::Solid, pl::PGA.Plane)
     # a reflection turns counterclockwise arcs clockwise: the reversed loops run
     # counterclockwise again about the negated reflected circle normals
-    Solid([_move(pl, p) for p in s.vertices], [Circle3(_move(pl, C.c), _mul(_unit(_dir(pl, C.n)), -1), C.r) for C in s.circles],
+    Solid([_move(pl, p) for p in s.vertices], [_movecurve(C, p -> _move(pl, p), d -> _dir(pl, d), _mul(_unit(_dir(pl, C.n)), -1)) for C in s.circles],
           [Face(_reflect(f.surface, pl), [reverse!([reverse(e) for e in l]) for l in f.loops]) for f in s.faces])
 end
