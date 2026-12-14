@@ -357,6 +357,10 @@ end
     @test sum(t -> Solids._dot(gp[t[1]], Solids._cross(gp[t[2]], gp[t[3]])), gt) / 6 ≈ 16000
     str = sprint(write_stl, s)
     @test startswith(str, "solid") && count("facet normal", str) == length(tris)
+    cy = cylinder((0, 0, 0), 2.0, 3.0)
+    side = only(f for f in cy.faces if f.surface isa CylinderSurface)
+    @test all(all(facenormal(side, (2cos(t), 2sin(t), 1.0)) .≈ (cos(t), sin(t), 0.0)) for t in (0.3, 2.0))
+    @test facenormal(only(f for f in setdiff(box((0, 0, 0), (4, 4, 4)), cy).faces if f.surface isa CylinderSurface), (2.0, 0.0, 1.0)) == (-1.0, 0.0, 0.0)
     # with a chord tolerance, large radii get more steps, small ones keep n per turn
     c = setdiff(cylinder((0, 0, 0), 100.0, 10.0), cylinder((0, 0, -1), 2.0, 12.0))
     dev(pts, tris) = maximum(t -> (m = sum(collect.(pts[collect(t)])) / 3; abs(m[3] - 5) < 4 && hypot(m[1], m[2]) > 50 ? 100 - hypot(m[1], m[2]) : 0.0), tris)

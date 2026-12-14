@@ -67,6 +67,15 @@ function wireframe(s::Solid; n::Int = 64, tol::Real = 0)
     end
 end
 
+"""
+    facenormal(f::Face, p) -> (x, y, z)
+
+The unit normal out of the solid at the point `p` of the face `f` (exact, from its
+surface: for smooth shading of [`facetriangles`](@ref) meshes). It is undefined (`NaN`) at
+singular points such as the apex of a cone.
+"""
+facenormal(f::Face, p) = _normal_at(f.surface, (Float64(p[1]), Float64(p[2]), Float64(p[3])))
+
 _mesh!(tris, ix, s::Solid, f::Face, S::_RevSurface, lps, n) = _revmesh!(tris, ix, S, lps, n)
 function _mesh!(tris, ix, s::Solid, f::Face, S::PlaneSurface, lps, n)
             pts = V2[]
