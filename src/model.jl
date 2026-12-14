@@ -7,7 +7,9 @@ A step of a [`Model`](@ref): a function `make(p)` or `make(p, m)` of the paramet
 (and of the model `m`, whose bodies are those built by earlier features) that returns a
 solid (or `nothing` for features without geometry, such as sketches or work planes),
 and how it enters the bodies: `:new` (a body named after the feature), `:join`,
-`:cut` or `:intersect` (with the body `target`, by default the latest one).
+`:cut` or `:intersect` (with the body `target`, by default the latest one), or `:modify`:
+the solid replaces the target (`make(p, m)` gets it as `body(m, target)`, e.g. to fillet
+it), and only its new faces are named after the feature.
 """
 mutable struct Feature
     name::String
@@ -66,7 +68,7 @@ errors kept in `m.errors` (by feature name), as in a CAD history.
 param!(m::Model, name::Symbol, value::Real) = (m.params[name] = Float64(value); rebuild!(m))
 function feature!(m::Model, name::AbstractString, make; op::Symbol = :new, target::AbstractString = "")
     any(f -> f.name == name, m.features) && throw(ArgumentError("a feature named $name exists"))
-    op in (:new, :join, :cut, :intersect) || throw(ArgumentError("op must be :new, :join, :cut or :intersect"))
+    op in (:new, :join, :cut, :intersect, :modify) || throw(ArgumentError("op must be :new, :join, :cut, :intersect or :modify"))
     push!(m.features, Feature(name, make, op, target, false))
     rebuild!(m)
 end
@@ -101,6 +103,16 @@ function rebuild!(m::Model)
             s = applicable(f.make, P, m) ? f.make(P, m) : f.make(P)
             s === nothing && continue
             s isa Solid || throw(ArgumentError("the feature returned a $(typeof(s)), not a Solid"))
+            if f.op == :modify
+                # the target body changed in place (a fillet, say): only its new faces get
+                # the feature's name
+                isempty(m.order) && throw(ArgumentError("there is no body to modify"))
+                t = isempty(f.target) ? m.order[end] : f.target
+                haskey(m.bodies, t) || throw(ArgumentError("there is no body named $t"))
+                old = Set(facenames(m.bodies[t]))
+                m.bodies[t] = Solid(s.vertices, s.circles, [Face(g.surface, g.loops, g.name in old ? g.name : "$(f.name):$(g.name)") for g in s.faces])
+                continue
+            end
             s = _prefixed(s, f.name)
             if f.op == :new
                 m.bodies[f.name] = s

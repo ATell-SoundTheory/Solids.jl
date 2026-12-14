@@ -97,7 +97,8 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   angle, and circular edges between a plane and a coaxial cylinder (the rims of holes and
   bosses). Outside edges are cut back and inside edges filled, by booleans with a prism
   along the edge or a revolved section; where fillets meet, the corner is their overlap.
-- **Models**: `Model`, `param!`, `feature!` (ops `:new`, `:join`, `:cut`, `:intersect`),
+- **Models**: `Model`, `param!`, `feature!` (ops `:new`, `:join`, `:cut`, `:intersect`, and
+  `:modify` for changes in place such as fillets),
   `edit!`, `suppress!`, `remove!`, `rebuild!`, `body`, `bodies`; failing features are
   skipped and reported in `m.errors`. Faces are named by primitives (`box`: `±x`, `±y`,
   `±z`; `cylinder`/`cone`: `bottom`, `side`, `top`; `sphere`: `north`, `south`; `torus`:

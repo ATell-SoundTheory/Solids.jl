@@ -529,6 +529,11 @@ end
     fh = fillet(P, ["Hole:side|Plate:+z", "Boss:side|Plate:+z"], 0.5)
     @test isvalid(fh) && volume(fh) ≈ volume(P) - 2π * (3 + 0.5k) * spandrel(0.5, π / 2) + 2π * (2 + 0.5k) * spandrel(0.5, π / 2)
     @test isvalid(fillet(P, ["Plate:+x|Plate:+y", "Plate:+x|Plate:+z", "Plate:+y|Plate:+z"], 1))
+    # in a model: the fillet modifies the body, keeping the other faces' names
+    feature!(m, "Round", (p, m) -> fillet(body(m), "Hole:side|Plate:+z", 0.5); op = :modify)
+    @test isempty(m.errors) && "Round:fillet" in facenames(body(m)) && "Hole:side" in facenames(body(m))
+    @test volume(body(m)) ≈ volume(P) - 2π * (3 + 0.5k) * spandrel(0.5, π / 2)
+    @test "Plate:+z|Round:fillet" in edgenames(body(m))
 end
 
 @testset "models" begin

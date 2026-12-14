@@ -12,7 +12,7 @@ Round (with radius `r`) or bevel (cutting `d` back along both faces) the edges n
 of names. Outside edges are cut back, inside edges filled. Supported are straight edges
 between two planar faces and circular edges between a planar face and a cylinder about
 the circle's axis (the rims of holes and bosses). Where rounded edges meet, the corner is
-the overlap of the separate fillets.
+the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
 chamfer(s::Solid, edge, d::Real) = _blend(s, edge, Float64(d), :chamfer)
@@ -29,7 +29,8 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol)
     cut, add = Solid[], Solid[]
     for e in es
         tool, convex = _blendtool(s, e, r, kind)
-        push!(convex ? cut : add, tool)
+        # the new faces are named "fillet" or "chamfer"; the tool's others meet faces of s
+        push!(convex ? cut : add, _rename(tool, Dict(n => string(kind) for n in facenames(tool))))
     end
     out = s
     isempty(cut) || (out = setdiff(out, reduce(∪, cut)))
