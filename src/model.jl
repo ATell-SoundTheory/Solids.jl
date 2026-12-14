@@ -5,7 +5,8 @@
 
 A step of a [`Model`](@ref): a function `make(p)` or `make(p, m)` of the parameters `p`
 (and of the model `m`, whose bodies are those built by earlier features) that returns a
-solid, and how it enters the bodies: `:new` (a body named after the feature), `:join`,
+solid (or `nothing` for features without geometry, such as sketches or work planes),
+and how it enters the bodies: `:new` (a body named after the feature), `:join`,
 `:cut` or `:intersect` (with the body `target`, by default the latest one).
 """
 mutable struct Feature
@@ -98,6 +99,7 @@ function rebuild!(m::Model)
         f.suppressed && continue
         try
             s = applicable(f.make, P, m) ? f.make(P, m) : f.make(P)
+            s === nothing && continue
             s isa Solid || throw(ArgumentError("the feature returned a $(typeof(s)), not a Solid"))
             s = _prefixed(s, f.name)
             if f.op == :new

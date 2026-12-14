@@ -510,6 +510,9 @@ end
     feature!(m, "Boss", (p, m) -> transform(cylinder(4, 6), placement(body(m), "Base:+z")); op = :join)
     b = body(m)
     @test isempty(m.errors) && isvalid(b) && volume(b) ≈ 4000 - 45π + 96π
+    feature!(m, "Plane", p -> nothing)          # no geometry (a sketch, a work plane)
+    @test isempty(m.errors) && length(bodies(m)) == 1 && volume(body(m)) ≈ volume(b)
+    remove!(m, "Plane")
     @test "Hole:side" in facenames(b) && "Boss:top" in facenames(b) && length(faces(b, "Base:+z")) == 1
     # the top face keeps its name through the join (minus the boss's footprint)
     @test area(Solid(b.vertices, b.circles, faces(b, "Base:+z"))) ≈ 800 - 9π - 16π
