@@ -712,6 +712,42 @@ end
     @test volume(revolve(sk; axis = ((0, -1), (1, 0)))) > 0
 end
 
+@testset "STEP export" begin
+    # read back by OpenCASCADE (through gmsh): the same solids, volumes and areas
+    function occt_step(x)
+        path = tempname() * ".step"
+        write_step(path, x)
+        gmsh.initialize()
+        gmsh.option.setNumber("General.Terminal", 0)
+        try
+            vols = [t for (d, t) in gmsh.model.occ.importShapes(path) if d == 3]
+            gmsh.model.occ.synchronize()
+            length(vols), sum(t -> gmsh.model.occ.getMass(3, t), vols; init = 0.0),
+            sum(((_, t),) -> gmsh.model.occ.getMass(2, t), gmsh.model.getEntities(2); init = 0.0)
+        finally
+            gmsh.finalize()
+            rm(path; force = true)
+        end
+    end
+    X = P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0))
+    knob = revolve([segment2d((3, 0), (15, 0)), segment2d((15, 0), (15, 12)), arc2d((3, 3), 15, atan(9, 12), π / 2 - atan(9, 12)), segment2d((3, 18), (3, 0))])
+    for s in [setdiff(box((-3, -3, 0), (3, 3, 1)), cylinder((0, 0, -1), 1.0, 3.0)),
+              cone(2, 0, 2), sphere((1, 2, 3), 2.0), torus(4, 1),
+              knob,                                                         # a spindle torus
+              setdiff(box((-3, -3, 0), (3, 3, 2)), rotate(cylinder((0, 0, -5), 1.0, 10.0), P3.Line(P3.Point(0, 0, 1), P3.Point(1, 0, 1)), 0.5)),
+              cylinder((0, 0, -3), 1.0, 6.0) ∪ rotate(cylinder((0, 0, -3), 0.7, 6.0), X, π / 2),   # traced meets
+              box((0, 0, 0), (1, 1, 1)) ∪ box((3, 0, 0), (4, 1, 1)),
+              setdiff(box((0, 0, 0), (4, 4, 4)), sphere((2, 2, 2), 1.0)),   # a void
+              fillet(box((0, 0, 0), (10, 10, 10)), ["+x|+y"], 2.0)]
+        n, V, A = occt_step(s)
+        @test n == nsolids(s) && isapprox(V, volume(s); rtol = 1e-6) && isapprox(A, area(s); rtol = 1e-6)
+    end
+    n, V, _ = occt_step(["a" => box((0, 0, 0), (1, 1, 1)), "b" => sphere((5, 0, 0), 1.0)])
+    @test n == 2 && V ≈ 1 + 4π / 3
+    str = sprint(io -> write_step(io, box((0, 0, 0), (1, 2, 3)); name = "Bob's box"))
+    @test startswith(str, "ISO-10303-21;") && occursin("PRODUCT('Bob''s box'", str) && count("ADVANCED_FACE", str) == 6
+end
+
 @testset "against OpenCASCADE" begin
     gmsh.initialize()
     gmsh.option.setNumber("General.Terminal", 0)

@@ -25,6 +25,7 @@ part = setdiff(plate, holes ∪ slot)
 
 volume(part), genus(part)        # (11039.336..., 3)
 write_stl("part.stl", part)
+write_step("part.step", part)    # exact B-rep for CAD programs
 ```
 
 Profiles with arcs are extruded with `extrude`, and with Sketch2D.jl loaded, sketches,
@@ -117,6 +118,10 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   on their curves and surfaces, and the Euler–Poincaré formula satisfied.
 - **Meshes**: `triangulate` (earcut for planar faces, strips on surfaces of revolution,
   Delaunay meshes of the stereographic image on spheres) and `write_stl`.
+- **STEP export**: `write_step` writes solids (or named bodies) as AP214 B-reps with exact
+  planes, cylinders, cones, spheres and tori and exact straight, circular and elliptic
+  edges; intersection curves of curved surfaces become cubic B-splines. The files are
+  tested by reading them back with OpenCASCADE.
 
 ## Limits of this stage
 
