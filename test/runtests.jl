@@ -357,6 +357,17 @@ end
     @test sum(t -> Solids._dot(gp[t[1]], Solids._cross(gp[t[2]], gp[t[3]])), gt) / 6 ≈ 16000
     str = sprint(write_stl, s)
     @test startswith(str, "solid") && count("facet normal", str) == length(tris)
+    # with a chord tolerance, large radii get more steps, small ones keep n per turn
+    c = setdiff(cylinder((0, 0, 0), 100.0, 10.0), cylinder((0, 0, -1), 2.0, 12.0))
+    dev(pts, tris) = maximum(t -> (m = sum(collect.(pts[collect(t)])) / 3; abs(m[3] - 5) < 4 && hypot(m[1], m[2]) > 50 ? 100 - hypot(m[1], m[2]) : 0.0), tris)
+    cp, ct = triangulate(c; n = 48)
+    tp, tt = triangulate(c; n = 48, tol = 0.01)
+    @test dev(cp, ct) > 0.1 && dev(tp, tt) < 0.01
+    edgepoints(w, r) = sum(length(p) for (_, p) in w if all(q -> abs(hypot(q[1], q[2]) - r) < 1e-6, p))
+    @test edgepoints(wireframe(c; n = 48, tol = 0.01), 2.0) == edgepoints(wireframe(c; n = 48), 2.0)
+    @test edgepoints(wireframe(c; n = 48, tol = 0.01), 100.0) > 4edgepoints(wireframe(c; n = 48), 100.0)
+    sp, st = triangulate(sphere((0, 0, 0), 50.0); tol = 0.01)
+    @test maximum(t -> 50 - hypot((sum(collect.(sp[collect(t)])) / 3)...), st) < 0.03
 end
 
 @testset "spheres" begin

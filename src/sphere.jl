@@ -199,7 +199,7 @@ end
 # on the sphere; the boundary is sampled four times finer, so that no interior point lies
 # in the circle on a boundary edge and the boundary edges are Delaunay edges.
 function _mesh!(tris, ix, s::Solid, f::Face, S::SphereSurface, lps, n)
-    step = 2π * S.r / n
+    step = 2π * S.r / _turns(n, S.r)
     g = step / 2
     pts = V2[]
     for l in lps, p in l

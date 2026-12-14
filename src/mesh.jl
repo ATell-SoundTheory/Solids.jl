@@ -1,24 +1,53 @@
 # Triangle meshes for display, centroids and STL export.
 
 """
-    triangulate(s; n = 64) -> (points, triangles)
+    triangulate(s; n = 64, tol = 0) -> (points, triangles)
 
 A triangle mesh of the boundary: `points` and index triples, counterclockwise seen from
-outside. Arcs and cylinders are divided into `n` steps per full turn.
+outside. Arcs and curved surfaces are divided into `n` steps per full turn, or more if a
+chord would stray further than `tol` from the curve (if `tol > 0`), so that large radii
+look as smooth as small ones.
 """
-function triangulate(s::Solid; n::Int = 64)
-    pts, tris, _ = facetriangles(s; n)
+function triangulate(s::Solid; n::Int = 64, tol::Real = 0)
+    pts, tris, _ = facetriangles(s; n, tol)
     pts, tris
 end
 
+# the resolution of meshes: at least n steps per full turn, and chords within tol
+struct _Res
+    n::Int
+    tol::Float64
+end
+_res(n, tol) = tol > 0 ? _Res(n, tol) : n
+_turns(n::Integer, r) = n
+function _turns(R::_Res, r)
+    (isfinite(r) && r > R.tol / 2) || return R.n
+    clamp(ceil(Int, π / acos(1 - R.tol / r)), R.n, 4096)
+end
+# a radius of curvature of a curve, from circles through its samples (the smallest)
+function _curvrad(f, a = 0.0, b = 1.0; k = 16)
+    q = [f(a + (b - a) * i / k) for i in 0:k]
+    r = Inf
+    for i in 2:k
+        A, B, C = q[i-1], q[i], q[i+1]
+        x, y, z = _norm(_sub(B, A)), _norm(_sub(C, B)), _norm(_sub(C, A))
+        u = _sub(B, A)
+        v = _sub(C, A)
+        w = length(u) == 2 ? abs(u[1] * v[2] - u[2] * v[1]) : _norm(_cross(u, v))
+        w > 0 && (r = min(r, x * y * z / 2w))
+    end
+    r
+end
+
 """
-    facetriangles(s; n = 64) -> (points, triangles, faceindex)
-    wireframe(s; n = 64) -> Vector{Tuple{String,Vector{NTuple{3,Float64}}}}
+    facetriangles(s; n = 64, tol = 0) -> (points, triangles, faceindex)
+    wireframe(s; n = 64, tol = 0) -> Vector{Tuple{String,Vector{NTuple{3,Float64}}}}
 
 For viewers: the mesh of [`triangulate`](@ref) with the index of the face of each
 triangle (into `s.faces`), and the edges as named polylines (see [`edgename`](@ref)).
 """
-function facetriangles(s::Solid; n::Int = 64)
+function facetriangles(s::Solid; n::Int = 64, tol::Real = 0)
+    n = _res(n, tol)
     ix = _PointIndex{V3}(1e3 * _tol(s))
     tris = NTuple{3,Int}[]
     fidx = Int[]
@@ -29,7 +58,8 @@ function facetriangles(s::Solid; n::Int = 64)
     end
     ix.pts, tris, fidx
 end
-function wireframe(s::Solid; n::Int = 64)
+function wireframe(s::Solid; n::Int = 64, tol::Real = 0)
+    n = _res(n, tol)
     map(_edgelist(s)) do e
         pts = _samples(s, e, n)
         push!(pts, s.vertices[e.b])
@@ -44,7 +74,8 @@ function _mesh!(tris, ix, s::Solid, f::Face, S::PlaneSurface, lps, n)
             for l in lps
                 ring = Int[]
                 for p in l
-                    m = _isarc(p) || _isgen(p) ? max(1, ceil(Int, n * abs(p.φ) / 2π)) : 1
+                    m = _isarc(p) ? max(1, ceil(Int, _turns(n, p.r) * abs(p.φ) / 2π)) :
+                        _isgen(p) ? max(1, ceil(Int, _turns(n, n isa _Res ? _curvrad(t -> _at(p, t)) : Inf) * abs(p.φ) / 2π)) : 1
                     for k in 0:m-1
                         push!(pts, _at(p, k / m))
                         push!(ring, length(pts))
@@ -64,12 +95,14 @@ function _revmesh!(tris, ix, S::_RevSurface, lps, n)
     # pieces monotone in u, so that each crosses a vertical line at most once
     pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : (p,))]
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
-    step = 2π * _uscale(S) / n
+    # steps for the largest radius of the face
+    ρ = n isa _Res ? maximum(_meridian(S, v)[1] for p in pieces for v in (p.a[2], p.b[2], _at(p, 0.5)[2])) : Inf
+    step = 2π * _uscale(S) / _turns(n, ρ)
     us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / step) + 1)))]))
     vat(p, u) = _isgen(p) ? _vatu(p, u) : p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
     P(u, v) = get!(ix, _revpoint(S, u, v))
     tri!(a, b, c) = (a != b && b != c && a != c) && push!(tris, (a, b, c))
-    vs = _vstep(S, n)
+    vs = _vstep(S, _turns(n, S isa TorusSurface ? S.r : Inf))
     for k in 1:length(us)-1
         u0, u1 = us[k], us[k+1]
         u1 - u0 > 1e-12 * max(1.0, abs(u1)) || continue
@@ -101,12 +134,12 @@ function _vatu(p::Piece, u)
 end
 
 """
-    write_stl(io_or_path, s; n = 64)
+    write_stl(io_or_path, s; n = 64, tol = 0)
 
-Write the boundary of `s` as an ASCII STL file.
+Write the boundary of `s` as an ASCII STL file (meshed as by [`triangulate`](@ref)).
 """
-function write_stl(io::IO, s::Solid; name = "solid", n::Int = 64)
-    pts, tris = triangulate(s; n)
+function write_stl(io::IO, s::Solid; name = "solid", n::Int = 64, tol::Real = 0)
+    pts, tris = triangulate(s; n, tol)
     println(io, "solid ", name)
     for (i, j, k) in tris
         nv = _cross(_sub(pts[j], pts[i]), _sub(pts[k], pts[i]))

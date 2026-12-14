@@ -195,7 +195,8 @@ function _samples(s::Solid, e::Coedge, n = 64)
     e.k == 0 && return [s.vertices[e.a]]
     C = _circle(s, e)
     φ = _sweep(s, e)
-    m = max(1, ceil(Int, n * φ / 2π))
+    r = n isa Integer ? Inf : C isa Circle3 ? max(C.r, C.r2) : _curvrad(θ -> _cpoint(C, θ), _cangle(C, s.vertices[e.a]), _cangle(C, s.vertices[e.a]) + sign(e.k) * φ)
+    m = max(1, ceil(Int, _turns(n, r) * φ / 2π))
     θ0 = _cangle(C, s.vertices[e.a])
     [k == 0 ? s.vertices[e.a] : _cpoint(C, θ0 + sign(e.k) * φ * k / m) for k in 0:m-1]
 end
