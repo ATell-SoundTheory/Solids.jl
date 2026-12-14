@@ -9,7 +9,8 @@ solid (or `nothing` for features without geometry, such as sketches or work plan
 and how it enters the bodies: `:new` (a body named after the feature), `:join`,
 `:cut` or `:intersect` (with the body `target`, by default the latest one), or `:modify`:
 the solid replaces the target (`make(p, m)` gets it as `body(m, target)`, e.g. to fillet
-it), and only its new faces are named after the feature.
+it or combine it with other bodies), and only its new faces are named after the feature
+(faces from bodies of the model keep their `Feature:` names).
 """
 mutable struct Feature
     name::String
@@ -104,13 +105,14 @@ function rebuild!(m::Model)
             s === nothing && continue
             s isa Solid || throw(ArgumentError("the feature returned a $(typeof(s)), not a Solid"))
             if f.op == :modify
-                # the target body changed in place (a fillet, say): only its new faces get
-                # the feature's name
+                # the target body changed in place (a fillet, or a boolean with other
+                # bodies): only new faces get the feature's name; faces of the model's
+                # bodies keep theirs
                 isempty(m.order) && throw(ArgumentError("there is no body to modify"))
                 t = isempty(f.target) ? m.order[end] : f.target
                 haskey(m.bodies, t) || throw(ArgumentError("there is no body named $t"))
                 old = Set(facenames(m.bodies[t]))
-                m.bodies[t] = Solid(s.vertices, s.circles, [Face(g.surface, g.loops, g.name in old ? g.name : "$(f.name):$(g.name)") for g in s.faces])
+                m.bodies[t] = Solid(s.vertices, s.circles, [Face(g.surface, g.loops, g.name in old || occursin(':', g.name) ? g.name : "$(f.name):$(g.name)") for g in s.faces])
                 continue
             end
             s = _prefixed(s, f.name)
