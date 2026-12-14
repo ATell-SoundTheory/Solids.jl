@@ -515,6 +515,14 @@ end
     @test volume(setdiff(B((0, 0, 0), (10, 10, 4)), sphere((5, 5, 4), 3))) ≈ 400 - 18π
     h = cylinder((5, 5, -1), 2, 7)
     @test volume(setdiff(setdiff(B((0, 0, 0), (10, 10, 5)), h), h)) ≈ 500 - 20π
+    # a dome from an arc centered off the axis with a larger radius: a spindle torus, whose
+    # quartic also holds the far sheet, which ray tests must not count (knob grip flutes)
+    knob = revolve([segment2d((3, 0), (15, 0)), segment2d((15, 0), (15, 12)),
+                    arc2d((3, 3), 15, atan(9, 12), π / 2 - atan(9, 12)), segment2d((3, 18), (3, 0))])
+    flute(k) = cylinder((16.5cos(k * π / 4), 16.5sin(k * π / 4), 0), 2.5, 30)
+    one = volume(knob) - volume(setdiff(knob, flute(0)))
+    @test all(k -> volume(setdiff(knob, flute(k))) ≈ volume(knob) - one, 1:7)
+    @test volume(setdiff(knob, reduce(∪, flute.(0:7)))) ≈ volume(knob) - 8one
     # results that touch themselves along an edge, a line or at a point are refused
     @test_throws ArgumentError B((0, 0, 0), (1, 1, 1)) ∪ B((1, 1, 0), (2, 2, 1))
     @test_throws ArgumentError setdiff(B((0, 0, 0), (10, 10, 5)), cylinder((2, 5, -1), 2, 7))

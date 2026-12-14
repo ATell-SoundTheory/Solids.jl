@@ -133,5 +133,13 @@ function _rayhits(s::TorusSurface, p::V3, d::V3)
     end
     sort!(ts)
     any(k -> ts[k+1] - ts[k] < 1e-7 * scale, 1:length(ts)-1) && return [NaN]
-    ts
+    # a spindle torus (r > R) has a second sheet, the tube circle swept on the far side of
+    # the axis, which the quartic includes: keep the hits on the torus itself
+    s.r > s.R || return ts
+    filter(ts) do t
+        q = _add(w, _mul(d, t))
+        h = _dot(q, s.a)
+        ρ = _norm(_sub(q, _mul(s.a, h)))
+        abs(hypot(ρ - s.R, h) - s.r) <= abs(hypot(ρ + s.R, h) - s.r)
+    end
 end
