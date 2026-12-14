@@ -20,7 +20,7 @@ export volume, area, centroid, boundingbox, shells, nsolids, euler_characteristi
 export transform, translate, rotate, mirror
 export fillet, chamfer
 export triangulate, facetriangles, wireframe, write_stl
-export facename, facenames, edgename, edgenames, edges, Model, Feature, param!, feature!, edit!, suppress!, remove!, rebuild!, body, bodies, placement
+export facename, facenames, edgename, edgenames, edges, Model, Feature, param!, feature!, edit!, suppress!, remove!, rebuild!, apply!, body, bodies, placement
 
 include("geometry.jl")
 include("surfaces.jl")

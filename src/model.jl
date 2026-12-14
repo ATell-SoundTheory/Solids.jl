@@ -97,38 +97,49 @@ function rebuild!(m::Model)
     empty!(m.bodies)
     empty!(m.order)
     empty!(m.errors)
-    P = Params(m.params)
     for f in m.features
-        f.suppressed && continue
-        try
-            s = applicable(f.make, P, m) ? f.make(P, m) : f.make(P)
-            s === nothing && continue
-            s isa Solid || throw(ArgumentError("the feature returned a $(typeof(s)), not a Solid"))
-            if f.op == :modify
-                # the target body changed in place (a fillet, or a boolean with other
-                # bodies): only new faces get the feature's name; faces of the model's
-                # bodies keep theirs
-                isempty(m.order) && throw(ArgumentError("there is no body to modify"))
-                t = isempty(f.target) ? m.order[end] : f.target
-                haskey(m.bodies, t) || throw(ArgumentError("there is no body named $t"))
-                old = Set(facenames(m.bodies[t]))
-                m.bodies[t] = Solid(s.vertices, s.circles, [Face(g.surface, g.loops, g.name in old || occursin(':', g.name) ? g.name : "$(f.name):$(g.name)") for g in s.faces])
-                continue
-            end
-            s = _prefixed(s, f.name)
-            if f.op == :new
-                m.bodies[f.name] = s
-                push!(m.order, f.name)
-            else
-                isempty(m.order) && throw(ArgumentError("there is no body to $(f.op)"))
-                t = isempty(f.target) ? m.order[end] : f.target
-                haskey(m.bodies, t) || throw(ArgumentError("there is no body named $t"))
-                b = m.bodies[t]
-                m.bodies[t] = f.op == :join ? b ∪ s : f.op == :cut ? setdiff(b, s) : b ∩ s
-            end
-        catch e
-            m.errors[f.name] = sprint(showerror, e)
+        apply!(m, f)
+    end
+    m
+end
+
+"""
+    apply!(m, f::Feature) -> Model
+
+Apply one feature to the bodies of `m` (as [`rebuild!`](@ref) does for each in turn, for
+callers that rebuild incrementally); an error is recorded in `m.errors`.
+"""
+function apply!(m::Model, f::Feature)
+    f.suppressed && return m
+    P = Params(m.params)
+    try
+        s = applicable(f.make, P, m) ? f.make(P, m) : f.make(P)
+        s === nothing && return m
+        s isa Solid || throw(ArgumentError("the feature returned a $(typeof(s)), not a Solid"))
+        if f.op == :modify
+            # the target body changed in place (a fillet, or a boolean with other
+            # bodies): only new faces get the feature's name; faces of the model's
+            # bodies keep theirs
+            isempty(m.order) && throw(ArgumentError("there is no body to modify"))
+            t = isempty(f.target) ? m.order[end] : f.target
+            haskey(m.bodies, t) || throw(ArgumentError("there is no body named $t"))
+            old = Set(facenames(m.bodies[t]))
+            m.bodies[t] = Solid(s.vertices, s.circles, [Face(g.surface, g.loops, g.name in old || occursin(':', g.name) ? g.name : "$(f.name):$(g.name)") for g in s.faces])
+            return m
         end
+        s = _prefixed(s, f.name)
+        if f.op == :new
+            m.bodies[f.name] = s
+            push!(m.order, f.name)
+        else
+            isempty(m.order) && throw(ArgumentError("there is no body to $(f.op)"))
+            t = isempty(f.target) ? m.order[end] : f.target
+            haskey(m.bodies, t) || throw(ArgumentError("there is no body named $t"))
+            b = m.bodies[t]
+            m.bodies[t] = f.op == :join ? b ∪ s : f.op == :cut ? setdiff(b, s) : b ∩ s
+        end
+    catch e
+        m.errors[f.name] = sprint(showerror, e)
     end
     m
 end
