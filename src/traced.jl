@@ -320,6 +320,7 @@ struct _Tr2 <: _Curve2
     shift::Float64
     t0::Float64
     dqmax::Float64
+    memo::Dict{Float64,V2}  # domain points by parameter (unshifted), shared by all copies
 end
 const _T2CACHE = Dict{Tuple{Surface,Traced3},_Tr2}()
 function _tr2(S::Surface, C::Traced3)
@@ -343,9 +344,9 @@ function _tr2new(S::Surface, C::Traced3)
         end
         C.ref.closed && (w = round(Int, (θs[end] - θs[1]) / 2π))
     end
-    g = _Tr2(S, C, other, w, θs, a, b, 0.0, 0.0, 0.0)
+    g = _Tr2(S, C, other, w, θs, a, b, 0.0, 0.0, 0.0, Dict{Float64,V2}())
     m = maximum(t -> _norm(_dq(g, t)), range(a, b; length = 257))
-    _Tr2(S, C, other, w, θs, a, b, 0.0, 0.0, m)
+    _Tr2(S, C, other, w, θs, a, b, 0.0, 0.0, m, g.memo)
 end
 
 function _trbase(g::_Tr2, t)
@@ -357,14 +358,24 @@ function _trbase(g::_Tr2, t)
     f = x - k
     (1 - f) * g.ref[k+1] + f * g.ref[k+2] + 2π * g.wind * n
 end
+# (exact points cost a Newton solve, and root searches revisit the same parameters for
+# every probe: they are remembered)
 function _q(g::_Tr2, t)
+    q = get(g.memo, t, nothing)
+    if q === nothing
+        q = _q0(g, t)
+        length(g.memo) < 100_000 && (g.memo[t] = q)
+    end
+    g.S isa PlaneSurface || g.S isa SphereSurface ? q : (q[1] + g.shift, q[2])
+end
+function _q0(g::_Tr2, t)
     X = _cpoint(g.C, t)
     S = g.S
     S isa PlaneSurface && return _to2d(_frame(S), X)
     S isa SphereSurface && return _proj(S, X)
     θ = _theta(S, X)
     base = _trbase(g, t)
-    (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π) + g.shift, _vpar(S, X))
+    (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π), _vpar(S, X))
 end
 # the domain point of a space point near the curve (u unwrapped about base)
 function _tmap(g::_Tr2, X::V3, base)
@@ -409,8 +420,8 @@ function _ddq(g::_Tr2, t)
     a, b, m, c, d = _q(g, t + 2h), _q(g, t + h), _q(g, t), _q(g, t - h), _q(g, t - 2h)
     ((16 * (b[1] + c[1]) - 30 * m[1] - a[1] - d[1]) / (12h^2), (16 * (b[2] + c[2]) - 30 * m[2] - a[2] - d[2]) / (12h^2))
 end
-_retime(g::_Tr2, t0) = _Tr2(g.S, g.C, g.other, g.wind, g.ref, g.rlo, g.rhi, g.shift, Float64(t0), g.dqmax)
-_shift(g::_Tr2, d) = _Tr2(g.S, g.C, g.other, g.wind, g.ref, g.rlo, g.rhi, g.shift + d, g.t0, g.dqmax)
+_retime(g::_Tr2, t0) = _Tr2(g.S, g.C, g.other, g.wind, g.ref, g.rlo, g.rhi, g.shift, Float64(t0), g.dqmax, g.memo)
+_shift(g::_Tr2, d) = _Tr2(g.S, g.C, g.other, g.wind, g.ref, g.rlo, g.rhi, g.shift + d, g.t0, g.dqmax, g.memo)
 _implicit(g::_Tr2) = x -> _sdist(g.other, _unapply(g.C, _to3d(g.S, x)))
 _dqbound(g::_Tr2, lo, hi) = 1.5 * g.dqmax + 1e-9
 

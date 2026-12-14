@@ -350,36 +350,47 @@ function _roots(g::Piece, F, tol; lip = 1.0, dq = nothing)
     M = lip * something(dq, _dqbound(g.g, minmax(g.g.t0, g.g.t0 + g.φ)...)) * abs(g.φ) * 1.01
     h(s) = F(_at(g, s))
     roots = Tuple{Float64,Float64}[]          # (s, |F|)
-    N = 16
-    stack = [(Float64(k - 1) / N, Float64(k) / N) for k in N:-1:1]
     hs = Dict{Float64,Float64}()
     H(s) = get!(() -> h(s), hs, s)
-    while !isempty(stack)
-        s0, s1 = pop!(stack)
-        h0, h1 = H(s0), H(s1)
-        # the curves run together here (an edge on the curve): its ends are found elsewhere
-        abs(h0) <= tol && abs(h1) <= tol && abs(H((s0 + s1) / 2)) <= tol && continue
-        if h0 == 0 || h1 == 0 || (h0 > 0) != (h1 > 0)
-            if h0 == 0
-                push!(roots, (s0, 0.0))
-            elseif h1 == 0
-                push!(roots, (s1, 0.0))
-            else
-                push!(roots, (_illinois(h, s0, s1, h0, h1), 0.0))
-            end
-            # an interval with a sign change may hold three roots: keep looking unless excluded
-            (s1 - s0) > 1e-6 && abs(h0) + abs(h1) < M * (s1 - s0) && abs(h0) > tol && abs(h1) > tol &&
-                push!(stack, ((s0 + s1) / 2, s1), (s0, (s0 + s1) / 2))
-        elseif abs(h0) + abs(h1) <= M * (s1 - s0)
-            if s1 - s0 < 1e-9
-                m = abs(h0) < abs(h1) ? s0 : s1
-                min(abs(h0), abs(h1)) <= tol && push!(roots, (m, min(abs(h0), abs(h1))))
-            else
-                m = (s0 + s1) / 2
-                push!(stack, (m, s1), (s0, m))
+    function search!(stack, coarse)
+        while !isempty(stack)
+            s0, s1 = pop!(stack)
+            h0, h1 = H(s0), H(s1)
+            # the curves run together here (an edge on the curve): its ends are found elsewhere
+            abs(h0) <= tol && abs(h1) <= tol && abs(H((s0 + s1) / 2)) <= tol && continue
+            if h0 == 0 || h1 == 0 || (h0 > 0) != (h1 > 0)
+                if h0 == 0
+                    push!(roots, (s0, 0.0))
+                elseif h1 == 0
+                    push!(roots, (s1, 0.0))
+                else
+                    push!(roots, (_illinois(h, s0, s1, h0, h1), 0.0))
+                end
+                # an interval with a sign change may hold three roots: keep looking unless excluded
+                (s1 - s0) > 1e-6 && abs(h0) + abs(h1) < M * (s1 - s0) && abs(h0) > tol && abs(h1) > tol &&
+                    push!(stack, ((s0 + s1) / 2, s1), (s0, (s0 + s1) / 2))
+            elseif abs(h0) + abs(h1) <= M * (s1 - s0)
+                if coarse && s1 - s0 <= 1 / 1024 && min(abs(h0), abs(h1)) > tol
+                    # where curves come close or touch without crossing (fillets are tangent
+                    # to their neighbors), bisecting until the bound excludes would take
+                    # millions of evaluations. F has one sign at the ends of this (short)
+                    # interval: unless its extreme towards zero (golden sections) is past zero,
+                    # the curves do not cross here, as a full search would find (touching
+                    # within tol is not a meeting point), else the interval is searched
+                    σ = h0 > 0 ? 1.0 : -1.0
+                    _goldenmin(x -> σ * h(x), s0, s1) >= -1e-3tol || search!([(s0, s1)], false)
+                elseif s1 - s0 < 1e-9
+                    m = abs(h0) < abs(h1) ? s0 : s1
+                    min(abs(h0), abs(h1)) <= tol && push!(roots, (m, min(abs(h0), abs(h1))))
+                else
+                    m = (s0 + s1) / 2
+                    push!(stack, (m, s1), (s0, m))
+                end
             end
         end
     end
+    N = 16
+    search!([(Float64(k - 1) / N, Float64(k) / N) for k in N:-1:1], true)
     # roots found more than once (bisected, and as nearby touching candidates): keep the
     # most exact of each cluster
     sort!(roots)
@@ -394,6 +405,27 @@ function _roots(g::Piece, F, tol; lip = 1.0, dq = nothing)
         i = j + 1
     end
     out
+end
+
+# the smallest value of f on [a, b] (golden section search)
+function _goldenmin(f, a, b)
+    γ = (sqrt(5) - 1) / 2
+    x1, x2 = b - γ * (b - a), a + γ * (b - a)
+    f1, f2 = f(x1), f(x2)
+    m = min(f(a), f(b))
+    for _ in 1:60
+        b - a <= 1e-12 && break
+        if f1 < f2
+            b, x2, f2 = x2, x1, f1
+            x1 = b - γ * (b - a)
+            f1 = f(x1)
+        else
+            a, x1, f1 = x1, x2, f2
+            x2 = a + γ * (b - a)
+            f2 = f(x2)
+        end
+    end
+    min(m, f1, f2)
 end
 
 # Monotone parts in the coordinate k of a piece of a general curve: split where the
