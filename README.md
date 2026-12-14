@@ -8,7 +8,8 @@ Face planes, cylinder axes, the lines where faces meet and all rigid motions are
 objects from [CliffordGeometry.jl](https://github.com/ATell-SoundTheory/CliffordGeometry.jl).
 
 Faces lie on planes, cylinders, cones, spheres and tori and are bounded by segments,
-circular arcs, ellipse arcs and the quartic curves where cylinders cross. Sphere faces are split in the plane of a stereographic projection, the
+circular arcs, ellipse arcs, the quartic curves where cylinders cross, and traced curves
+for every other meet. Sphere faces are split in the plane of a stereographic projection, the
 conformal model in which the CGA3D meets of planes and spheres stay circles; faces on
 other surfaces of revolution in their unrolled domain, where parallels and meridians are
 horizontal and vertical lines. Booleans are checked against
@@ -62,7 +63,8 @@ quarter = revolve(profile, π / 2)          # partial revolutions get planar cap
   `Solid(polygons)`. With Sketch2D.jl loaded (a package extension), `extrude` takes
   sketches, regions and closed profiles, and so does `revolve`.
   Edges are segments, circular arcs, ellipse arcs (`Circle3` with two semi-axes) and
-  quartics (`Quartic3`, where cylinders cross); faces store their `surface` (`PlaneSurface`,
+  quartics (`Quartic3`, where cylinders cross), and traced curves (`Traced3`) elsewhere;
+  faces store their `surface` (`PlaneSurface`,
   `CylinderSurface`, `ConeSurface`, `SphereSurface`, `TorusSurface`).
 - **Booleans** `a ∪ b`, `a ∩ b`, `setdiff(a, b)`. Where two faces meet, the exact curve is
   computed: a line for two planes (their PGA3D meet), a circle or an ellipse around the
@@ -86,11 +88,13 @@ quarter = revolve(profile, π / 2)          # partial revolutions get planar cap
 
 ## Limits of this stage
 
-- Meets are lines, circles, ellipses (planes and cylinders) and quartics (crossing
-  cylinders). A plane at an oblique angle to a cone (conics), a plane parallel to the axis
-  of a cone or torus that misses the axis (hyperbolas, spiric curves), cones and tori with
-  surfaces about another axis, spheres off an axis, and touching cylinders throw an
-  `ArgumentError` for now. (Equal radii with meeting axes give two crossing ellipses.)
+- Meets without a closed form here (conics on cones, spiric sections of tori, cones and
+  tori with surfaces about other axes, spheres off axes) are traced: found from seeds in
+  the box of the two faces, followed by predictor–corrector steps, and represented by a
+  smooth reference (Fourier, or Chebyshev if open) whose exact points solve both surface
+  equations in its normal planes. Surfaces that touch (singular curves) throw an
+  `ArgumentError`; small closed components between seeds (about 1/14 of the box) could be
+  missed.
 - Cylinders crossing at small angles (a few degrees) meet in long, shallow curves, where
   volumes are accurate to about `1e-7` rather than `1e-12`.
 - `revolve` takes arcs that reach the axis only if they are centered on it (no horn or
@@ -128,6 +132,11 @@ Cylinders of equal radii with meeting axes meet in two ellipses, as
 OpenCASCADE approximates these curves by splines: it agrees to `1e-5`, which is also how
 far its own results violate inclusion–exclusion.
 
+Traced meets agree with exact volumes to `1e-10` (an oblique plane through a cone, a
+hyperbolic cut, a sphere and an off-center cylinder) and `1e-8` (a torus and a tilted
+plate); random pairs of tilted cylinders, cones, tori, spheres and boxes satisfy
+inclusion–exclusion to `1e-8` in stress runs of 780 booleans.
+
 Cones and tori about a common axis, with boxes whose side faces contain the axis, agree
 with OpenCASCADE to `1e-10` in stress runs of 1800 booleans (OpenCASCADE is exact enough
 for these surfaces).
@@ -143,7 +152,7 @@ stress runs of 2300 sphere–sphere and sphere–box booleans, every volume agre
 2. Analytic surfaces: cylinders with lines and circles, extrusions of profiles with arcs
    from Sketch2D, spheres with CGA3D meets, `revolve` with cones and tori (this stage);
    ellipses where planes cut cylinders at any angle, quartics where cylinders cross; then
-   conics on cones and the remaining meets of quadrics and tori.
+   traced curves for all other meets.
 3. Fillets, chamfers and shells with Lie sphere geometry in 3D: offsets as Laguerre
    transformations and Dupin cyclides as blend surfaces.
 4. A feature history with persistent naming, sketches from Sketch2D on faces, STEP export.

@@ -84,7 +84,7 @@ function _curvature(p::Piece, t = 0.0)
 end
 _unit2(v::V2) = _mul(v, 1 / _norm(v))
 # composite Gauss over the fraction of a trigonometric piece
-_trigint(f, p::Piece) = _gaussn(f, 0.0, 1.0, max(4, ceil(Int, abs(p.φ) / (π / 8))))
+_trigint(f, p::Piece) = _gaussconv(f, 0.0, 1.0, max(4, ceil(Int, abs(p.φ) / (π / 8))))
 
 # signed area contribution ½∮(x dy - y dx)
 function _areapart(p::Piece)

@@ -104,6 +104,12 @@ function _loops2d(s::Solid, f::Face, S::SphereSurface)
     map(f.loops) do l
         map(l) do e
             e.k == 0 && error("internal: a straight edge on a sphere")
+            C = _circle(s, e)
+            if C isa Traced3
+                t0 = _cangle(C, s.vertices[e.a])
+                q = _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
+                return Piece(_proj(S, s.vertices[e.a]), _proj(S, s.vertices[e.b]), q.c, q.r, q.φ, q.g)
+            end
             if e.a == e.b
                 _circle3pts((_proj(S, _arcat(s, e, t)) for t in (0.0, 1 / 3, 2 / 3))...)
             else
@@ -117,6 +123,7 @@ end
 
 # Gauss–Bonnet: A / r² + ∑ ∫ κ_g ds + ∑ (exterior angles) = 2π χ, with χ = 1 - holes
 function _facearea(s::Solid, f::Face, S::SphereSurface)
+    any(e -> _circle(s, e) isa Traced3, (e for l in f.loops for e in l if e.k != 0)) && return _sphgreen(S, _loops2d(s, f))
     total = 0.0
     tangent(e, X) = (C = _circle(s, e); _unit(_cross(_arcnormal(s, e), _sub(X, C.c))))
     for l in f.loops, (i, e) in enumerate(l)
@@ -138,12 +145,50 @@ function _facevolume(s::Solid, f::Face, S::SphereSurface)
     va = (0.0, 0.0, 0.0)
     for l in f.loops, e in l
         C = _circle(s, e)
+        if C isa Traced3        # ½∫ x × x' dt along the curve
+            t0 = _cangle(C, s.vertices[e.a])
+            φ = sign(e.k) * _sweep(s, e)
+            function xd(u)
+                t, h = t0 + φ * u, 1e-3
+                a2, a1, b1, b2 = (_cpoint(C, t + k * h) for k in (2, 1, -1, -2))
+                d = _mul(_sub(_mul(_sub(a1, b1), 8), _sub(a2, b2)), 1 / 12h)
+                _mul(_cross(_cpoint(C, t), d), φ / 2)
+            end
+            n = max(8, ceil(Int, abs(φ) / (π / 8)))
+            va = _add(va, ntuple(k -> _gaussconv(u -> xd(u)[k], 0.0, 1.0, n), 3))
+            continue
+        end
         m = _arcnormal(s, e)
         u = _mul(_sub(s.vertices[e.a], C.c), 1 / C.r)
         ue = _mul(_sub(s.vertices[e.b], C.c), 1 / C.r)
         va = _add(va, _mul(_add(_mul(_cross(C.c, _sub(ue, u)), C.r), _mul(m, C.r^2 * _sweep(s, e))), 0.5))
     end
     (_dot(S.c, va) + S.sense * S.r * _facearea(s, f, S)) / 3
+end
+
+# Green's theorem in the projection plane: dA = λ² dq with λ² = 4r⁴/(r² + |q|²)², and
+# ∫₀^x λ² dq₁ in closed form (a² = r² + q₂²)
+function _sphgreen(S::SphereSurface, lps)
+    r4 = S.r^4
+    function P(q)
+        a2 = S.r^2 + q[2]^2
+        a = sqrt(a2)
+        4r4 * (q[1] / (2a2 * (a2 + q[1]^2)) + atan(q[1] / a) / (2a2 * a))
+    end
+    sum(lps; init = 0.0) do l
+        sum(l; init = 0.0) do p
+            _gaussconv(0.0, 1.0, max(8, ceil(Int, abs(p.φ) / (π / 8)))) do u
+                P(_at(p, u)) * _dpiece(p, u)[2]
+            end
+        end
+    end
+end
+# the derivative of a piece by its fraction
+function _dpiece(p::Piece, u)
+    _isgen(p) && return _mul(_dq(p.g, _tof(p, u)), p.φ)
+    _isarc(p) || return _sub(p.b, p.a)
+    θ = _θa(p) + p.φ * u
+    (-p.r * sin(θ) * p.φ, p.r * cos(θ) * p.φ)
 end
 
 # --- meshes ------------------------------------------------------------------------------
@@ -250,22 +295,30 @@ function _repole(s::Solid, other::Solid, tol)
     faces = map(s.faces) do f
         S = f.surface
         S isa SphereSurface || return f
-        planes = Tuple{V3,V3}[(C.c, C.n) for C in (_circle(s, e) for l in f.loops for e in l if e.k != 0)]
+        planes = Tuple{V3,V3}[(C.c, C.n) for C in (_circle(s, e) for l in f.loops for e in l if e.k != 0) if C isa Circle3]
+        # traced edges, and surfaces meeting the sphere in traced curves: the pole stays away
+        pts = V3[p for l in f.loops for e in l if e.k != 0 && _circle(s, e) isa Traced3 for p in _samples(s, e, 32)]
+        surfs = Surface[]
         for g in other.faces
             K = try
                 _meet(S, g.surface, tol)
             catch e
-                e isa ArgumentError || rethrow()
+                e isa _Unsupported || rethrow()
+                push!(surfs, g.surface)
                 continue
             end
             if K === :coincident
-                append!(planes, ((C.c, C.n) for C in (_circle(other, e) for l in g.loops for e in l if e.k != 0)))
+                append!(planes, ((C.c, C.n) for C in (_circle(other, e) for l in g.loops for e in l if e.k != 0) if C isa Circle3))
             else
                 append!(planes, ((k.C.c, k.C.n) for k in K if k isa _Circ))
             end
         end
-        isempty(planes) && return f
-        score(d) = minimum(((c, n),) -> abs(_dot(n, _sub(_add(S.c, _mul(d, S.r)), c))), planes) / S.r
+        isempty(planes) && isempty(pts) && isempty(surfs) && return f
+        function score(d)
+            P = _add(S.c, _mul(d, S.r))
+            min(minimum(((c, n),) -> abs(_dot(n, _sub(P, c))), planes; init = Inf),
+                minimum(q -> _norm(_sub(P, q)), pts; init = Inf), minimum(T -> abs(_sdist(T, P)), surfs; init = Inf)) / S.r
+        end
         score(S.d) >= 0.1 && return f
         lps = _loops2d(s, f)
         best, bs = S.d, score(S.d)

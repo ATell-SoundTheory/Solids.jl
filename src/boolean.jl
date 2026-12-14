@@ -100,7 +100,7 @@ _par(K::_Circ, x::V3) = _cangle(K.C, x)
 _periodic(::_Line) = false
 _periodic(::_Circ) = true
 
-_unsupported(what) = throw(ArgumentError("not supported yet: $what"))
+_unsupported(what) = throw(_Unsupported("not supported yet: $what"))
 
 function _meet(P::PlaneSurface, Q::PlaneSurface, tol)
     _coincident(P, Q, tol) !== nothing && return :coincident
@@ -154,6 +154,7 @@ end
 function _probes(fd::_FaceData, K, tol)
     S = fd.surface
     R = _norm(_sub(fd.hi, fd.lo)) + 1
+    K isa _TrK && return _trprobes(fd, K, R)
     if S isa SphereSurface
         K isa _Circ || error("internal: a line on a sphere")
         q = [_proj(S, _eval(K, t)) for t in (0.0, 2π / 3, 4π / 3)]
@@ -217,6 +218,8 @@ function _hits(fd::_FaceData, K, tol)
     for pr in _probes(fd, K, tol), l in fd.loops2, p in l, x in _meetpoints(pr, p, tol)
         push!(ts, _par(K, _lift(fd, x)))
     end
+    # an open traced curve may end inside the face (where it leaves the box of both faces)
+    K isa _TrK && !_periodic(K) && append!(ts, minmax(K.C.dir * K.C.ref.lo, K.C.dir * K.C.ref.hi))
     keep(a, b) = _locate3(fd, _eval(K, (a + b) / 2), tol) != :outside
     if _periodic(K)
         ts = sort!(unique!(map(t -> mod(t, 2π), ts)))
@@ -258,6 +261,7 @@ end
 # the piece of the curve between parameters s1 < s2 in the 2D domain of a face
 function _cut2d(fd::_FaceData, K, s1, s2, tol)
     S = fd.surface
+    K isa _TrK && return _trcut(fd, K, s1, s2, tol)
     a3, b3 = _eval(K, s1), _eval(K, s2)
     if S isa SphereSurface
         s2 - s1 >= 2π - 1e-12 && return _circle3pts((_proj(S, _eval(K, s1 + t)) for t in (0.0, 2π / 3, 4π / 3))...)
@@ -276,11 +280,7 @@ function _cut2d(fd::_FaceData, K, s1, s2, tol)
     m3 = _eval(K, (s1 + s2) / 2)
     k = _uscale(S)
     if K isa _Quart       # the image (by whole turns) inside the face
-        g = _quart2(S, K.C)
-        T = 2π * S.r
-        cands = [_genpiece(_shift(g, j * T), s1, s2) for j in -2:2]
-        i = something(findfirst(q -> _locate(_mid(q), fd.loops2, tol) != :outside, cands), 3)
-        return cands[i]
+        return _imagecut(fd, _quart2(S, K.C), s1, s2, tol)
     end
     if K isa _Circ && _isellipse(K.C)
         us = [q[1] for q in _images(fd, a3, tol)]
@@ -339,7 +339,7 @@ function _curve(s::Solid, e::Coedge)
     a, b = s.vertices[e.a], s.vertices[e.b]
     e.k == 0 && return (_Line(a, _unit(_sub(b, a))), 0.0, _norm(_sub(b, a)))
     C = _circle(s, e)
-    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
+    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : C isa Traced3 ? _TrK(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
     θ = _par(K, a)
     (K, θ, θ + _sweep(s, e))
 end
@@ -355,7 +355,20 @@ function _boolean(A::Solid, B::Solid, op::Symbol)
     cutsA, cutsB = [Piece[] for _ in FA], [Piece[] for _ in FB]
     for (i, fa) in enumerate(A.faces), (j, fb) in enumerate(B.faces)
         _overlap(FA[i], FB[j], tol) && !_apart(FA[i], FB[j], tol) || continue
-        curves = _meet(fa.surface, fb.surface, tol)
+        curves = try
+            _meet(fa.surface, fb.surface, tol)
+        catch e
+            e isa _Unsupported || rethrow()
+            # no closed form: trace the curves within the boxes of both faces
+            m = 1e-3 * _extent([A.vertices; B.vertices])
+            lo = ntuple(k -> max(FA[i].lo[k], FB[j].lo[k]) - m, 3)
+            hi = ntuple(k -> min(FA[i].hi[k], FB[j].hi[k]) + m, 3)
+            try
+                _tracedmeet(fa.surface, fb.surface, lo, hi, tol)
+            catch e2
+                e2 isa _Unsupported ? throw(ArgumentError(e2.msg)) : rethrow()
+            end
+        end
         if curves === :coincident    # each face is split by the boundary of the other
             for l in fb.loops, e in l
                 K, s1, s2 = _curve(B, e)
@@ -389,6 +402,7 @@ _reverse3((a, b, C)) = (b, a, C === nothing ? nothing : _reversed(C))
 function _lift(fd::_FaceData, p::Piece)
     S = fd.surface
     a, b = _lift(fd, p.a), _lift(fd, p.b)
+    _isgen(p) && p.g isa Union{_Quart2,_Tr2} && return (a, b, p.φ > 0 ? p.g.C : _reversed(p.g.C))
     if S isa SphereSurface     # every curve on a sphere is a circle: the image of the whole 2D circle or line
         q = if _isarc(p)
             [_lift(fd, _polar(p.c, p.r, θ)) for θ in (0.0, 2π / 3, 4π / 3)]
@@ -404,7 +418,6 @@ function _lift(fd::_FaceData, p::Piece)
         _dot(_cross(_sub(a, C.c), t3), C.n) < 0 && (C = Circle3(C.c, _mul(C.n, -1), C.r))
         return (a, b, C)
     end
-    _isgen(p) && p.g isa _Quart2 && return (a, b, p.φ > 0 ? p.g.C : _reversed(p.g.C))
     if _isgen(p)       # an ellipse: in a plane from its axes, on a cylinder through the section plane
         if S isa PlaneSurface
             fr = _frame(S)

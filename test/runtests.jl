@@ -27,7 +27,7 @@ struct Spec
 end
 
 function ours(s::Spec)
-    s.kind in (:tbox, :tcyl) && return tbox(s)
+    s.kind in (:tbox, :tcyl, :tcone, :ttorus, :tsph) && return tbox(s)
     b = s.kind == :box ? box(s.lo, s.hi) : s.kind == :cyl ? cylinder(s.lo, s.hi[1], s.hi[2]) :
         s.kind == :sph ? sphere(s.lo, s.hi[1]) : s.kind == :cone ? cone(s.hi...; at = P3.translation(s.lo...)) :
         s.kind == :torus ? torus(s.hi[1], s.hi[2]; at = P3.translation(s.lo...)) : rrect(s)
@@ -39,8 +39,10 @@ end
 # a tilted box, or a tilted cylinder (:tcyl, base center lo, radius hi[1], height hi[2],
 # turned about the axis along p through its center)
 function tbox(s::Spec)
-    m = s.kind == :tbox ? (s.lo .+ s.hi) ./ 2 : s.lo .+ (0, 0, s.hi[2] / 2)
-    b0 = s.kind == :tbox ? box(s.lo, s.hi) : cylinder(s.lo, s.hi[1], s.hi[2])
+    m = s.kind == :tbox ? (s.lo .+ s.hi) ./ 2 : s.kind in (:ttorus, :tsph) ? s.lo : s.lo .+ (0, 0, (s.kind == :tcone ? s.hi[3] : s.hi[2]) / 2)
+    b0 = s.kind == :tbox ? box(s.lo, s.hi) : s.kind == :tcyl ? cylinder(s.lo, s.hi[1], s.hi[2]) :
+         s.kind == :tcone ? cone(s.hi...; at = P3.translation(s.lo...)) : s.kind == :tsph ? sphere(s.lo, s.hi[1]) :
+         torus(s.hi[1], s.hi[2]; at = P3.translation(s.lo...))
     b = translate(rotate(b0, P3.Line(P3.Point(m...), P3.Point((m .+ s.p)...)), s.θ), s.t...)
     s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
 end
@@ -146,6 +148,23 @@ function randcylpair(g)
     tb() = (lo = rvec(g, -1, 0); Spec(:tbox, lo, lo .+ rvec(g, 0.5, 2), rvec(g, -1, 1), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ))
     x = next!(g)
     x < 0.7 ? (cyl(), cyl()) : x < 0.85 ? (cyl(), tb()) : (tb(), cyl())
+end
+
+# any two of cylinders, cones, tori, spheres and boxes at any angles (traced meets)
+function randanypair(g)
+    u, φ = rvec(g, -1, 1), rnd(g, 0, 2π)
+    one() = begin
+        x = next!(g)
+        k = x < 0.25 ? :tcyl : x < 0.45 ? :tcone : x < 0.6 ? :ttorus : x < 0.75 ? :tsph : :tbox
+        lo = rvec(g, -0.5, 0.5) .- (0, 0, k in (:tcyl, :tcone) ? 1 : 0)
+        hi = k == :tcyl ? (rnd(g, 0.3, 1.2), rnd(g, 0.5, 2.5), 0.0) :
+             k == :tcone ? (rnd(g, 0.4, 1.5), next!(g) < 0.4 ? 0.0 : rnd(g, 0.2, 1.0), rnd(g, 0.8, 2.5)) :
+             k == :ttorus ? (r = rnd(g, 0.2, 0.6); (rnd(g, r + 0.3, 1.5), r, 0.0)) :
+             k == :tsph ? (rnd(g, 0.4, 1.3), 0.0, 0.0) : (lo = rvec(g, -1, 0); lo .+ rvec(g, 0.5, 2))
+        k == :tbox && (lo = hi .- rvec(g, 0.5, 2))
+        Spec(k, lo, hi, rvec(g, -1, 1), rnd(g, 0, 2π), rvec(g, -0.3, 0.3), u, φ)
+    end
+    one(), one()
 end
 
 # two operands about the z axis (cylinders, cones, spheres, tori; boxes whose side faces
@@ -433,7 +452,7 @@ end
     @test isvalid(setdiff(m, box((-10, -10, -10), (10, 10, 3))))
     # equal radii, meeting axes: two ellipses crossing at singular points (Steinmetz)
     @test volume(big ∩ bar(2.0)) ≈ 128 / 3 && isvalid(big ∪ bar(2.0)) && volume(setdiff(big, bar(2.0))) ≈ 24π - 128 / 3
-    @test_throws ArgumentError setdiff(big, bar(0.5; off = 1.5))        # touching
+    @test_throws ArgumentError big ∪ bar(0.5; off = 1.5)               # touching at a point
     # random pairs at any angle: inclusion–exclusion
     g = LCG(0xc7c7)
     for _ in 1:12
@@ -443,6 +462,32 @@ end
         A, B = volume(sa), volume(sb)
         @test isvalid(U) && isvalid(I) && isvalid(D)
         @test isapprox(volume(U) + volume(I), A + B; rtol = 1e-7) && isapprox(volume(D) + volume(I), A; rtol = 1e-7, atol = 1e-10)
+    end
+end
+
+@testset "traced meets" begin
+    X = P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0))
+    # an oblique plane through a cone: the apex piece is π a b h / 3 (a, b semi-axes, h height)
+    k = cone(2, 0, 3)
+    top = setdiff(k, rotate(box((-4, -4, -4), (4, 4, 1.5)), P3.Line(P3.Point(0, 0, 1.5), P3.Point(1, 0, 1.5)), 0.4))
+    @test isvalid(top) && isapprox(volume(top), 1.7784684425801818; rtol = 1e-10)
+    @test any(C -> C isa Solids.Traced3, top.circles)
+    # a plane parallel to the axis: a hyperbola (an open traced curve)
+    @test isapprox(volume(k ∩ box((0.5, -5, -1), (5, 5, 5))), 3.4649374303135363; rtol = 1e-10)
+    # a sphere and a cylinder off its center
+    @test isapprox(volume(sphere((0, 0, 0), 2) ∩ cylinder((1, 0, -3), 0.8, 6)), 6.494620634246408; rtol = 1e-10)
+    # a torus and a tilted plate (the reference integrates in torus coordinates)
+    plate = torus(3, 1) ∩ rotate(box((-5, -5, -0.3), (5, 5, 0.3)), X, 0.3)
+    @test isvalid(plate) && isapprox(volume(plate), 15.786852134125205; rtol = 1e-7)
+    # random pairs of cylinders, cones, tori, spheres and boxes at any angles
+    g = LCG(0xa11)
+    for _ in 1:8
+        a, b = randanypair(g)
+        sa, sb = ours(a), ours(b)
+        U, I, D = sa ∪ sb, sa ∩ sb, setdiff(sa, sb)
+        A, B = volume(sa), volume(sb)
+        @test isvalid(U) && isvalid(I) && isvalid(D)
+        @test isapprox(volume(U) + volume(I), A + B; rtol = 1e-8) && isapprox(volume(D) + volume(I), A; rtol = 1e-8, atol = 1e-10)
     end
 end
 
@@ -480,7 +525,7 @@ end
     @test volume(rotate(tip, L, 0.7) ∩ rotate(box((0, -3, -1), (3, 3, 4)), L, 0.7)) ≈ 2π
     @test_throws ArgumentError revolve([segment2d((-1, 0), (1, 0)), segment2d((1, 0), (1, 1)), segment2d((1, 1), (-1, 1)), segment2d((-1, 1), (-1, 0))])
     @test_throws ArgumentError revolve([circle2d((1, 0), 1)])           # a horn torus
-    @test_throws ArgumentError t ∪ box((2, -1, -1), (4, 0, 1))         # spiric sections
+    @test_throws ArgumentError t ∪ box((2, -1, -1), (4, 0, 1))         # planes tangent to the tube
     sk = Sketch2D.Sketch()
     p = [Sketch2D.point!(sk, x, y) for (x, y) in ((1, 0), (3, 0), (3, 4), (1, 4))]
     e = [Sketch2D.segment!(sk, p[i], p[mod1(i + 1, 4)]) for i in 1:4]

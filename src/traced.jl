@@ -1,0 +1,388 @@
+# Meets of surfaces with no closed form here (oblique planes and cones, cones and tori with
+# surfaces about other axes, spheres off axes): traced curves. Components are found from
+# seeds (grid points in the box of two faces, projected onto both surfaces) and traced by
+# predictor–corrector steps; each gets a smooth reference curve (Fourier series if closed,
+# Chebyshev if it leaves the box), and its exact point at τ solves F₁ = F₂ = 0 in the
+# plane normal to the reference at τ (F the signed distances to the surfaces).
+
+struct _Unsupported <: Exception
+    msg::String
+end
+Base.showerror(io::IO, e::_Unsupported) = print(io, e.msg)
+
+mutable struct _TraceRef
+    closed::Bool
+    c::Vector{V3}          # Fourier (a₀, a₁, b₁, a₂, b₂, …) or Chebyshev coefficients
+    τs::Vector{Float64}    # sample parameters and points, for locating
+    pts::Vector{V3}
+    lo::Float64            # parameter range of an open curve
+    hi::Float64
+end
+
+"""
+    Traced3
+
+An intersection curve of two surfaces computed numerically (an edge of solids whose
+surfaces meet in a curve without a closed form here), moved by the isometry `x ↦ Q x + T`.
+"""
+struct Traced3 <: _Curve3
+    S1::Surface
+    S2::Surface
+    ref::_TraceRef
+    dir::Int
+    Q::NTuple{9,Float64}
+    T::V3
+end
+_isellipse(::Traced3) = false
+_apply(C::Traced3, x::V3) = _add(_matv(C.Q, x), C.T)
+_unapply(C::Traced3, x::V3) = _mattv(C.Q, _sub(x, C.T))
+_reversed(C::Traced3) = Traced3(C.S1, C.S2, C.ref, -C.dir, C.Q, C.T)
+function _movecurve(C::Traced3, P, D, flip::Bool)
+    cols = [D((C.Q[1], C.Q[4], C.Q[7])), D((C.Q[2], C.Q[5], C.Q[8])), D((C.Q[3], C.Q[6], C.Q[9]))]
+    Q = (cols[1][1], cols[2][1], cols[3][1], cols[1][2], cols[2][2], cols[3][2], cols[1][3], cols[2][3], cols[3][3])
+    Traced3(C.S1, C.S2, C.ref, C.dir, Q, P(C.T))
+end
+
+# the reference point and derivative at τ
+function _refeval(R::_TraceRef, τ)
+    if R.closed
+        c1, s1 = cos(τ), sin(τ)
+        c, s = 1.0, 0.0
+        x, d = R.c[1], (0.0, 0.0, 0.0)
+        for k in 1:(length(R.c)-1)÷2
+            c, s = c * c1 - s * s1, s * c1 + c * s1
+            a, b = R.c[2k], R.c[2k+1]
+            x = _add(x, _add(_mul(a, c), _mul(b, s)))
+            d = _add(d, _mul(_sub(_mul(b, c), _mul(a, s)), k))
+        end
+        return x, d
+    end
+    z = clamp((2τ - R.lo - R.hi) / (R.hi - R.lo), -1.0, 1.0)
+    # Chebyshev series and its derivative (Clenshaw-free recurrences)
+    T0, T1 = 1.0, z
+    U0, U1 = 1.0, 2z               # U_{k-1} for T_k' = k U_{k-1}
+    x = R.c[1]
+    d = (0.0, 0.0, 0.0)
+    length(R.c) > 1 && (x = _add(x, _mul(R.c[2], z)); d = _add(d, R.c[2]))
+    Tm, Tk = T0, T1
+    Um, Uk = U0, U1
+    for k in 2:length(R.c)-1
+        Tm, Tk = Tk, 2z * Tk - Tm
+        x = _add(x, _mul(R.c[k+1], Tk))
+        d = _add(d, _mul(R.c[k+1], k * Uk))
+        Um, Uk = Uk, 2z * Uk - Um
+    end
+    x, _mul(d, 2 / (R.hi - R.lo))
+end
+
+# the exact point at τ: F₁ = F₂ = 0 and (x - R(τ))·R'(τ) = 0, by Newton from R(τ)
+function _tpoint(S1::Surface, S2::Surface, R::_TraceRef, τ)
+    P, d = _refeval(R, τ)
+    x = P
+    for _ in 1:30
+        n1, n2 = _normal_at(S1, x), _normal_at(S2, x)
+        F = (_sdist(S1, x), _sdist(S2, x), _dot(_sub(x, P), d))
+        Δ = _solve3((n1, n2, d), F)
+        x = _sub(x, Δ)
+        _norm(Δ) <= 1e-15 * (1 + _norm(x)) && break
+    end
+    x
+end
+# the solution y of the rows r₁·y = f₁, r₂·y = f₂, r₃·y = f₃
+function _solve3((r1, r2, r3), f)
+    c23, c31, c12 = _cross(r2, r3), _cross(r3, r1), _cross(r1, r2)
+    det = _dot(r1, c23)
+    _mul(_add(_mul(c23, f[1]), _add(_mul(c31, f[2]), _mul(c12, f[3]))), 1 / det)
+end
+
+_cpoint(C::Traced3, s) = (τ = C.dir * s; _apply(C, _tpoint(C.S1, C.S2, C.ref, C.ref.closed ? mod(τ, 2π) : τ)))
+function _cangle(C::Traced3, p::V3)
+    R = C.ref
+    x = _unapply(C, p)
+    j = argmin(j -> _norm(_sub(x, R.pts[j])), eachindex(R.pts))
+    function w(τ)
+        P, d = _refeval(R, τ)
+        _dot(_sub(x, P), d)
+    end
+    h = R.τs[2] - R.τs[1]
+    τ0 = R.τs[j]
+    for m in (1, 2, 4, 8)
+        a, b = τ0 - m * h, τ0 + m * h
+        R.closed || (a = max(a, R.lo); b = min(b, R.hi))
+        wa, wb = w(a), w(b)
+        if (wa > 0) != (wb > 0)
+            τ = _illinois(w, a, b, wa, wb)
+            return C.dir * (R.closed ? mod(τ, 2π) : τ)
+        end
+    end
+    C.dir * τ0
+end
+_oncurve(C::Traced3, p::V3, tol) = _norm(_sub(_cpoint(C, _cangle(C, p)), p)) <= tol
+
+# 0 if two traced curves differ, else ±1 for the same or the opposite direction
+function _sametraced(C::Traced3, D::Traced3, tol)
+    C.ref.closed == D.ref.closed || return 0
+    a, b = C.ref.closed ? (0.0, 2π) : (C.dir * C.ref.lo, C.dir * C.ref.hi)
+    ts = [a + (b - a) * f for f in (0.3, 0.5, 0.7)]
+    all(t -> _oncurve(D, _cpoint(C, t), tol), ts) || return 0
+    x, h = _cpoint(C, ts[2]), 1e-6
+    s = _cangle(D, x)
+    _dot(_sub(_cpoint(C, ts[2] + h), _cpoint(C, ts[2] - h)), _sub(_cpoint(D, s + h), _cpoint(D, s - h))) > 0 ? 1 : -1
+end
+function _circleid!(cs::AbstractVector, C::Traced3, tol)
+    for (k, D) in enumerate(cs)
+        D isa Traced3 || continue
+        σ = _sametraced(C, D, tol)
+        σ == 0 || return σ * k
+    end
+    push!(cs, C)
+    length(cs)
+end
+
+# --- finding and tracing components ----------------------------------------------------------
+
+# a point of both surfaces near x (Gauss–Newton with minimal steps), or nothing
+function _ontoboth(S1, S2, x, tol)
+    for _ in 1:40
+        n1, n2 = _normal_at(S1, x), _normal_at(S2, x)
+        f1, f2 = _sdist(S1, x), _sdist(S2, x)
+        abs(f1) <= tol && abs(f2) <= tol && return x
+        # minimal-norm step in the span of n1, n2
+        a, b, c = _dot(n1, n1), _dot(n1, n2), _dot(n2, n2)
+        det = a * c - b^2
+        det < 1e-12 && return nothing
+        α, β = (c * f1 - b * f2) / det, (a * f2 - b * f1) / det
+        x = _sub(x, _add(_mul(n1, α), _mul(n2, β)))
+    end
+    nothing
+end
+
+# Components of S1 ∩ S2 in the box: polylines, closed or ending at the box.
+function _tracecurves(S1, S2, lo::V3, hi::V3, tol)
+    diag = _norm(_sub(hi, lo))
+    inbox(x, m = 0.0) = all(k -> lo[k] - m <= x[k] <= hi[k] + m, 1:3)
+    seeds = V3[]
+    n = 14
+    for i in 0:n, j in 0:n, k in 0:n
+        x = _add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3])))
+        y = _ontoboth(S1, S2, x, 1e-12 * diag)
+        y !== nothing && inbox(y, 0.01diag) && push!(seeds, y)
+    end
+    comps = Tuple{Vector{V3},Bool}[]
+    h0 = diag / 300
+    near(x) = any(c -> any(p -> _norm(_sub(p, x)) <= 2h0, c[1]), comps)
+    for s in seeds
+        near(s) && continue
+        pts, closed = _traceone(S1, S2, s, h0, x -> inbox(x, 0.02diag), diag)
+        push!(comps, (pts, closed))
+    end
+    comps
+end
+
+function _tangent3(S1, S2, x)
+    t = _cross(_normal_at(S1, x), _normal_at(S2, x))
+    _norm(t) < 1e-7 && throw(_Unsupported("not supported yet: surfaces that touch (a singular intersection curve)"))
+    _unit(t)
+end
+
+# trace from a point both ways until the box ends the curve or it closes
+function _traceone(S1, S2, x0, h0, inbox, diag)
+    function walk(sgn)
+        out = V3[]
+        x, t = x0, _mul(_tangent3(S1, S2, x0), sgn)
+        h = h0
+        for _ in 1:100_000
+            y = nothing
+            while true
+                p = _add(x, _mul(t, h))
+                # corrector: on both surfaces, in the plane through p normal to t
+                for _ in 1:30
+                    n1, n2 = _normal_at(S1, p), _normal_at(S2, p)
+                    Δ = _solve3((n1, n2, t), (_sdist(S1, p), _sdist(S2, p), _dot(_sub(p, _add(x, _mul(t, h))), t)))
+                    p = _sub(p, Δ)
+                    _norm(Δ) <= 1e-14 * diag && break
+                end
+                t2 = _mul(_tangent3(S1, S2, p), sign(_dot(_tangent3(S1, S2, p), t)))
+                if _dot(t, t2) < cos(0.05) && h > 1e-6 * h0      # turning too fast: smaller steps
+                    h /= 2
+                    continue
+                end
+                y = (p, t2)
+                break
+            end
+            x, t = y
+            push!(out, x)
+            inbox(x) || return out, false
+            length(out) > 3 && _norm(_sub(x, x0)) < 0.75h && return out, true
+            h = min(h0, 1.5h)
+        end
+        out, false
+    end
+    fwd, closed = walk(1.0)
+    closed && return [x0; fwd[1:end-1]], true
+    bwd, _ = walk(-1.0)
+    [reverse(bwd); x0; fwd], false
+end
+
+# a smooth reference of a polyline: Fourier (closed, parameter 2π s/L) or Chebyshev (open,
+# parameter in [0.5, 5.5] by arc length), with enough terms to stay close
+function _traceref(pts::Vector{V3}, closed::Bool)
+    n = length(pts)
+    len = [0.0]
+    for k in 1:(closed ? n : n - 1)
+        push!(len, len[end] + _norm(_sub(pts[mod1(k + 1, n)], pts[k])))
+    end
+    L = len[end]
+    function at(s)
+        k = clamp(searchsortedlast(len, s), 1, length(len) - 1)
+        w = (s - len[k]) / max(len[k+1] - len[k], 1e-300)
+        _add(pts[k], _mul(_sub(pts[mod1(k + 1, n)], pts[k]), w))
+    end
+    N = 1024
+    local R
+    if closed
+        τs = [2π * j / N for j in 0:N-1]
+        S = [at(L * j / N) for j in 0:N-1]
+        for M in (16, 32, 64, 128, 256)
+            c = V3[_mul(reduce(_add, S), 1 / N)]
+            for k in 1:M
+                push!(c, _mul(reduce(_add, (_mul(S[j], cos(k * τs[j])) for j in 1:N)), 2 / N))
+                push!(c, _mul(reduce(_add, (_mul(S[j], sin(k * τs[j])) for j in 1:N)), 2 / N))
+            end
+            R = _TraceRef(true, c, τs, S, 0.0, 2π)
+            maximum(j -> _norm(_sub(_refeval(R, τs[j])[1], S[j])), 1:N) < 1e-4 * L && break
+        end
+    else
+        lo, hi = 0.5, 5.5
+        # Chebyshev points in arc length
+        zs = [cos(π * (j + 0.5) / N) for j in 0:N-1]
+        S = [at(L * (1 + z) / 2) for z in zs]
+        for M in (16, 32, 64, 128, 256)
+            c = [_mul(reduce(_add, (_mul(S[j], cos(k * π * (j - 0.5) / N)) for j in 1:N)), (k == 0 ? 1 : 2) / N) for k in 0:M]
+            τs = [lo + (hi - lo) * j / N for j in 0:N]
+            R = _TraceRef(false, c, τs, [_refeval(_TraceRef(false, c, [0.0, 1.0], V3[], lo, hi), τ)[1] for τ in τs], lo, hi)
+            maximum(j -> _norm(_sub(_refeval(R, lo + (hi - lo) * (1 + zs[j]) / 2)[1], S[j])), 1:N) < 1e-4 * L && break
+        end
+    end
+    R
+end
+
+struct _TrK
+    C::Traced3
+end
+_eval(K::_TrK, s) = _cpoint(K.C, s)
+_par(K::_TrK, x::V3) = _cangle(K.C, x)
+_periodic(K::_TrK) = K.C.ref.closed
+
+# the traced meet of two surfaces within a box
+function _tracedmeet(S1::Surface, S2::Surface, lo::V3, hi::V3, tol)
+    [_TrK(Traced3(S1, S2, _traceref(pts, closed), 1, _ID3, (0.0, 0.0, 0.0))) for (pts, closed) in _tracecurves(S1, S2, lo, hi, tol)]
+end
+
+# --- traced curves in the 2D domains of faces -------------------------------------------------
+
+struct _Tr2 <: _Curve2
+    S::Surface
+    C::Traced3
+    other::Surface
+    wind::Int
+    ref::Vector{Float64}    # unwrapped angles (surfaces of revolution) at parameter samples
+    rlo::Float64
+    rhi::Float64
+    shift::Float64
+    t0::Float64
+    dqmax::Float64
+end
+const _T2CACHE = Dict{Tuple{Surface,Traced3},_Tr2}()
+function _tr2(S::Surface, C::Traced3)
+    length(_T2CACHE) > 10_000 && empty!(_T2CACHE)
+    get!(() -> _tr2new(S, C), _T2CACHE, (S, C))
+end
+function _tr2new(S::Surface, C::Traced3)
+    # the other surface (in the curve's frame): the one whose normal is not the face's
+    X = _cpoint(C, C.ref.closed ? 0.0 : C.dir * (C.ref.lo + C.ref.hi) / 2)
+    x, n = _unapply(C, X), _mattv(C.Q, _normal_at(S, X))
+    other = abs(_dot(n, _normal_at(C.S1, x))) > abs(_dot(n, _normal_at(C.S2, x))) ? C.S2 : C.S1
+    a, b = C.ref.closed ? (0.0, 2π) : minmax(C.dir * C.ref.lo, C.dir * C.ref.hi)
+    N = 512
+    ts = range(a, b; length = N + 1)
+    θs = zeros(N + 1)
+    w = 0
+    if S isa _RevSurface
+        θs = [_theta(S, _cpoint(C, t)) for t in ts]
+        for k in 2:N+1
+            θs[k] = θs[k-1] + mod(θs[k] - θs[k-1] + π, 2π) - π
+        end
+        C.ref.closed && (w = round(Int, (θs[end] - θs[1]) / 2π))
+    end
+    g = _Tr2(S, C, other, w, θs, a, b, 0.0, 0.0, 0.0)
+    m = maximum(t -> _norm(_dq(g, t)), range(a, b; length = 257))
+    _Tr2(S, C, other, w, θs, a, b, 0.0, 0.0, m)
+end
+
+function _trbase(g::_Tr2, t)
+    N = length(g.ref) - 1
+    a, b = g.rlo, g.rhi
+    n = g.C.ref.closed ? fld(t - a, b - a) : 0.0
+    x = clamp((t - a - n * (b - a)) / ((b - a) / N), 0.0, N - 1e-12)
+    k = min(floor(Int, x), N - 1)
+    f = x - k
+    (1 - f) * g.ref[k+1] + f * g.ref[k+2] + 2π * g.wind * n
+end
+function _q(g::_Tr2, t)
+    X = _cpoint(g.C, t)
+    S = g.S
+    S isa PlaneSurface && return _to2d(_frame(S), X)
+    S isa SphereSurface && return _proj(S, X)
+    θ = _theta(S, X)
+    base = _trbase(g, t)
+    (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π) + g.shift, _vpar(S, X))
+end
+function _dq(g::_Tr2, t)
+    h = 1e-3
+    a, b, c, d = _q(g, t + 2h), _q(g, t + h), _q(g, t - h), _q(g, t - 2h)
+    ((8 * (b[1] - c[1]) - (a[1] - d[1])) / (12h), (8 * (b[2] - c[2]) - (a[2] - d[2])) / (12h))
+end
+function _ddq(g::_Tr2, t)
+    h = 1e-3
+    a, b, m, c, d = _q(g, t + 2h), _q(g, t + h), _q(g, t), _q(g, t - h), _q(g, t - 2h)
+    ((16 * (b[1] + c[1]) - 30 * m[1] - a[1] - d[1]) / (12h^2), (16 * (b[2] + c[2]) - 30 * m[2] - a[2] - d[2]) / (12h^2))
+end
+_retime(g::_Tr2, t0) = _Tr2(g.S, g.C, g.other, g.wind, g.ref, g.rlo, g.rhi, g.shift, Float64(t0), g.dqmax)
+_shift(g::_Tr2, d) = _Tr2(g.S, g.C, g.other, g.wind, g.ref, g.rlo, g.rhi, g.shift + d, g.t0, g.dqmax)
+_implicit(g::_Tr2) = x -> _sdist(g.other, _unapply(g.C, _to3d(g.S, x)))
+_dqbound(g::_Tr2, lo, hi) = 1.5 * g.dqmax + 1e-9
+
+# probes of a traced curve in a face's domain: the whole curve, by turns on surfaces of
+# revolution (as many as cross the face)
+function _trprobes(fd, K::_TrK, R)
+    S = fd.surface
+    g = _tr2(S, K.C)
+    a, b = g.rlo, g.rhi
+    S isa _RevSurface || return [_genpiece(g, a, b)]
+    lo, hi = fd.urange
+    T = 2π * _uscale(S)
+    if g.wind != 0
+        n = ceil(Int, (hi - lo + 2R) / T) + 1
+        c = (lo + hi) / 2 - _q(g, a)[1]
+        tc = a + 2π * c / (T * S.sense * g.wind)
+        return [_genpiece(g, tc - 2π * n, tc + 2π * n)]
+    end
+    umin, umax = extrema(_q(g, t)[1] for t in range(a, b; length = 129))
+    [_genpiece(_shift(g, k * T), a, b) for k in floor(Int, (lo - R - umax) / T):ceil(Int, (hi + R - umin) / T)]
+end
+function _trcut(fd, K::_TrK, s1, s2, tol)
+    S = fd.surface
+    g = _tr2(S, K.C)
+    S isa _RevSurface || return _genpiece(g, s1, s2)
+    _imagecut(fd, g, s1, s2, tol)
+end
+
+# the image (by whole turns) of a cut on a surface of revolution whose middle is in the face
+function _imagecut(fd, g, s1, s2, tol)
+    T = 2π * _uscale(fd.surface)
+    lo, hi = fd.urange
+    j0 = round(Int, ((lo + hi) / 2 - _q(g, (s1 + s2) / 2)[1]) / T)
+    cands = [_genpiece(_shift(g, j * T), s1, s2) for j in (j0, j0 - 1, j0 + 1, j0 - 2, j0 + 2)]
+    something(findfirst(q -> _locate(_mid(q), fd.loops2, tol) != :outside, cands) |> i -> i === nothing ? nothing : cands[i], cands[1])
+end

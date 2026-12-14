@@ -178,6 +178,11 @@ function _planeloop(s::Solid, S::PlaneSurface, l)
         a, b = _to2d(fr, s.vertices[e.a]), _to2d(fr, s.vertices[e.b])
         e.k == 0 && return _seg(a, b)
         C = _circle(s, e)
+        if C isa Traced3
+            t0 = _cangle(C, s.vertices[e.a])
+            q = _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
+            return Piece(a, b, q.c, q.r, q.φ, q.g)
+        end
         if _isellipse(C)
             q = _ellpiece2d(fr, C, _cangle(C, s.vertices[e.a]), sign(e.k) * _sweep(s, e))
             return Piece(a, b, q.c, q.r, q.φ, q.g)
@@ -209,10 +214,10 @@ function _revloops(s::Solid, S::_RevSurface, loops)
         pieces = Piece[]
         for (j, e) in enumerate(l)
             q = s.vertices[e.b]
-            if e.k != 0 && _circle(s, e) isa Quartic3     # where cylinders cross
+            if e.k != 0 && _circle(s, e) isa Union{Quartic3,Traced3}     # where cylinders cross, or traced
                 C = _circle(s, e)
                 t0 = _cangle(C, s.vertices[e.a])
-                g = _quart2(S, C)
+                g = C isa Quartic3 ? _quart2(S, C) : _tr2(S, C)
                 g = _shift(g, u - _q(g, t0)[1])
                 p = _genpiece(g, t0, t0 + sign(e.k) * _sweep(s, e))
                 u2, v2 = p.b[1], _vpar(S, s.vertices[e.b])
@@ -403,7 +408,7 @@ end
 _revgreen(P, lps) = sum(lps; init = 0.0) do l
     sum(l; init = 0.0) do p
         if _isgen(p)
-            return p.φ * _gaussn(0.0, 1.0, 16 * max(4, ceil(Int, abs(p.φ) / (π / 8)))) do t
+            return p.φ * _gaussconv(0.0, 1.0, max(8, ceil(Int, abs(p.φ) / (π / 8)))) do t
                 τ = _tof(p, t)
                 x = _q(p.g, τ)
                 P(x[1], x[2]) * _dq(p.g, τ)[2]
@@ -414,6 +419,17 @@ _revgreen(P, lps) = sum(lps; init = 0.0) do l
     end
 end
 _gaussn(f, a, b, n) = sum(k -> _gauss(f, a + (b - a) * (k - 1) / n, a + (b - a) * k / n), 1:n)
+# composite Gauss doubling the subintervals until two results agree
+function _gaussconv(f, a, b, n = 8)
+    I = _gaussn(f, a, b, n)
+    while n < 4096
+        n *= 2
+        J = _gaussn(f, a, b, n)
+        abs(J - I) <= 1e-13 * (1 + abs(J)) && return J
+        I = J
+    end
+    I
+end
 
 # 5-point Gauss–Legendre quadrature on [a, b]
 const _GX = (-0.906179845938664, -0.538469310105683, 0.0, 0.538469310105683, 0.906179845938664)
