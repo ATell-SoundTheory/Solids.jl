@@ -27,7 +27,7 @@ struct Spec
 end
 
 function ours(s::Spec)
-    s.kind == :tbox && return tbox(s)
+    s.kind in (:tbox, :tcyl) && return tbox(s)
     b = s.kind == :box ? box(s.lo, s.hi) : s.kind == :cyl ? cylinder(s.lo, s.hi[1], s.hi[2]) :
         s.kind == :sph ? sphere(s.lo, s.hi[1]) : s.kind == :cone ? cone(s.hi...; at = P3.translation(s.lo...)) :
         s.kind == :torus ? torus(s.hi[1], s.hi[2]; at = P3.translation(s.lo...)) : rrect(s)
@@ -36,9 +36,12 @@ function ours(s::Spec)
     s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
 end
 
+# a tilted box, or a tilted cylinder (:tcyl, base center lo, radius hi[1], height hi[2],
+# turned about the axis along p through its center)
 function tbox(s::Spec)
-    m = (s.lo .+ s.hi) ./ 2
-    b = translate(rotate(box(s.lo, s.hi), P3.Line(P3.Point(m...), P3.Point((m .+ s.p)...)), s.θ), s.t...)
+    m = s.kind == :tbox ? (s.lo .+ s.hi) ./ 2 : s.lo .+ (0, 0, s.hi[2] / 2)
+    b0 = s.kind == :tbox ? box(s.lo, s.hi) : cylinder(s.lo, s.hi[1], s.hi[2])
+    b = translate(rotate(b0, P3.Line(P3.Point(m...), P3.Point((m .+ s.p)...)), s.θ), s.t...)
     s.φ == 0 ? b : rotate(b, P3.Line(P3.Point(0, 0, 0), P3.Point(s.u...)), s.φ)
 end
 
@@ -52,9 +55,10 @@ function rrect(s::Spec)
 end
 
 function occt(s::Spec)
-    if s.kind == :tbox
-        tag = gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...)
-        gmsh.model.occ.rotate([(3, tag)], ((s.lo .+ s.hi) ./ 2)..., s.p..., s.θ)
+    if s.kind in (:tbox, :tcyl)
+        tag = s.kind == :tbox ? gmsh.model.occ.addBox(s.lo..., (s.hi .- s.lo)...) : gmsh.model.occ.addCylinder(s.lo..., 0, 0, s.hi[2], s.hi[1])
+        m = s.kind == :tbox ? (s.lo .+ s.hi) ./ 2 : s.lo .+ (0, 0, s.hi[2] / 2)
+        gmsh.model.occ.rotate([(3, tag)], m..., s.p..., s.θ)
         gmsh.model.occ.translate([(3, tag)], s.t...)
         s.φ == 0 || gmsh.model.occ.rotate([(3, tag)], 0, 0, 0, s.u..., s.φ)
         return tag
@@ -133,6 +137,15 @@ function randoblpair(g)
     tb() = (lo = rvec(g, -1, 0); Spec(:tbox, lo, lo .+ rvec(g, 0.5, 2), rvec(g, -1, 1), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ))
     x = next!(g)
     x < 0.4 ? (cyl(), tb()) : x < 0.8 ? (tb(), cyl()) : x < 0.9 ? (cyl(), cyl()) : (tb(), tb())
+end
+
+# cylinders at any angle to each other (quartic meets) or to boxes (ellipses)
+function randcylpair(g)
+    u, φ = rvec(g, -1, 1), rnd(g, 0, 2π)
+    cyl() = Spec(:tcyl, rvec(g, -0.5, 0.5) .- (0, 0, 1), (rnd(g, 0.3, 1.2), rnd(g, 0.5, 2.5), 0.0), rvec(g, -1, 1), rnd(g, 0, 2π), rvec(g, -0.3, 0.3), u, φ)
+    tb() = (lo = rvec(g, -1, 0); Spec(:tbox, lo, lo .+ rvec(g, 0.5, 2), rvec(g, -1, 1), rnd(g, 0, 2π), rvec(g, -0.5, 0.5), u, φ))
+    x = next!(g)
+    x < 0.7 ? (cyl(), cyl()) : x < 0.85 ? (cyl(), tb()) : (tb(), cyl())
 end
 
 # two operands about the z axis (cylinders, cones, spheres, tori; boxes whose side faces
@@ -260,11 +273,14 @@ end
     @test volume(setdiff(M(plate), M(cylinder((0, 0, -1), 1, 3)))) ≈ 36 - π
     m = mirror(drilled, P3.Plane(1, 1, 0, -2))
     @test isvalid(m) && volume(m) ≈ 36 - π
-    # a tilted hole: elliptic edges (removing π r² / cos α); not supported yet: quartic curves
+    # a tilted hole: elliptic edges (removing π r² / cos α)
     tilt = rotate(cylinder((0, 0, -1), 1, 3), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), 0.3)
     @test volume(setdiff(plate, tilt)) ≈ 36 - π / cos(0.3)
+    # crossing cylinders (quartic edges): the overlap is ∫ 2√(r² - x²) 2√(R² - x²) dx, here
+    # with x = r sin φ
     cross = rotate(cylinder((0, 0, -2), 0.5, 4), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), π / 2)
-    @test_throws ArgumentError cylinder((0, 0, -2), 1, 4) ∪ cross
+    overlap = Solids._gaussn(φ -> cos(φ)^2 * sqrt(1 - 0.25 * sin(φ)^2), -π / 2, π / 2, 16)
+    @test volume(cylinder((0, 0, -2), 1, 4) ∪ cross) ≈ 4π + π - overlap
     # meshes follow the surfaces
     pts, tris = triangulate(drilled; n = 256)
     @test isapprox(sum(t -> Solids._dot(pts[t[1]], Solids._cross(pts[t[2]], pts[t[3]])), tris) / 6, 36 - π; rtol = 1e-3)
@@ -395,6 +411,36 @@ end
         A, B = volume(sa), volume(sb)
         @test isvalid(U) && isvalid(I) && isvalid(D)
         @test isapprox(volume(U) + volume(I), A + B; rtol = 1e-9) && isapprox(volume(D) + volume(I), A; rtol = 1e-9, atol = 1e-12)
+    end
+end
+
+@testset "crossing cylinders" begin
+    Xax = P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0))
+    big = cylinder((0, 0, -3), 2, 6)
+    bar(r; off = 0.0, ang = π / 2) = translate(rotate(cylinder((0, 0, -4), r, 8), Xax, ang), off, 0, 0)
+    d = setdiff(big, bar(0.5))                                         # a cross-drilled hole
+    @test isvalid(d) && genus(d) == 1 && isapprox(volume(d), 72.2813703237335; rtol = 1e-11)
+    @test count(C -> C isa Solids.Quartic3, d.circles) == 2
+    chip = setdiff(big, bar(0.5; off = 1.8))                           # one oval, across the seam
+    @test isvalid(chip) && genus(chip) == 0 && isapprox(volume(chip), 74.22819607033817; rtol = 1e-11)
+    pts, tris = triangulate(chip; n = 128)
+    @test isapprox(sum(t -> Solids._dot(pts[t[1]], Solids._cross(pts[t[2]], pts[t[3]])), tris) / 6, volume(chip); rtol = 1e-3)
+    pipe = setdiff(big, cylinder((0, 0, -4), 1.6, 8))
+    cross4 = setdiff(pipe ∪ bar(1.0), bar(0.8))                       # a four-way pipe cross
+    @test isvalid(cross4) && genus(cross4) == 3
+    m = mirror(translate(setdiff(big, bar(0.5; off = 1.0)), 1, 2, 3), P3.Plane(1, 1, 0, -2))
+    @test isvalid(m) && volume(m) ≈ volume(setdiff(big, bar(0.5; off = 1.0)))
+    @test isvalid(setdiff(m, box((-10, -10, -10), (10, 10, 3))))
+    @test_throws ArgumentError setdiff(big, bar(2.0))                  # equal radii, meeting axes
+    # random pairs at any angle: inclusion–exclusion
+    g = LCG(0xc7c7)
+    for _ in 1:12
+        a, b = randcylpair(g)
+        sa, sb = ours(a), ours(b)
+        U, I, D = sa ∪ sb, sa ∩ sb, setdiff(sa, sb)
+        A, B = volume(sa), volume(sb)
+        @test isvalid(U) && isvalid(I) && isvalid(D)
+        @test isapprox(volume(U) + volume(I), A + B; rtol = 1e-7) && isapprox(volume(D) + volume(I), A; rtol = 1e-7, atol = 1e-10)
     end
 end
 

@@ -134,7 +134,7 @@ end
 _meet(C::CylinderSurface, P::PlaneSurface, tol) = _meet(P, C, tol)
 function _meet(A::CylinderSurface, B::CylinderSurface, tol)
     _coincident(A, B, tol) !== nothing && return :coincident
-    _norm(_cross(A.a, B.a)) < 1e-12 || _unsupported("cylinders with non-parallel axes (quartic intersection)")
+    _norm(_cross(A.a, B.a)) < 1e-12 || return _cylmeet(A, B, tol)
     Δ = _radial(A, B.c)
     D = _norm(Δ)
     (D < tol || D > A.r + B.r + tol || D < abs(A.r - B.r) - tol) && return []
@@ -173,11 +173,24 @@ function _probes(fd::_FaceData, K, tol)
     end
     lo, hi = fd.urange
     vlo, vhi = extrema(v for l in fd.loops2 for p in l for v in (p.a[2], p.b[2]))
+    if K isa _Quart       # around the face (if it winds around it), or its images by turns
+        g = _quart2(S, K.C)
+        T = 2π * S.r
+        if g.wind != 0     # enough turns to cross the face's range of u
+            n = ceil(Int, (hi - lo + 2R) / T) + 1
+            u0 = _q(g, 0.0)[1]
+            c = (lo + hi) / 2 - u0
+            tc = 2π * c / (T * S.sense * g.wind)
+            return [_genpiece(g, tc - 2π * n, tc + 2π * n)]
+        end
+        umin, umax = extrema(_q(g, t)[1] for t in range(0.0, 2π; length = 129))
+        return [_genpiece(_shift(g, k * T), 0.0, 2π) for k in floor(Int, (lo - R - umax) / T):ceil(Int, (hi + R - umin) / T)]
+    end
     if K isa _Circ && _isellipse(K.C)     # a sine curve across the face
         x = _eval(K, 0.0)
         q = _ellsine(S, K.C, S.sense * _uscale(S) * _theta(S, x), 0.0, 1.0)
         ta, tb = minmax((lo - R - q.g.p0[1]) / q.g.l[1], (hi + R - q.g.p0[1]) / q.g.l[1])
-        return [_trigpiece(q.g.p0, q.g.u, q.g.w, q.g.l, ta, tb)]
+        return [_genpiece(q.g, ta, tb)]
     end
     if _ismeridian(S, K, tol)     # vertical lines
         return [_seg((q[1], vlo - R), (q[1], vhi + R)) for q in _images(fd, _offaxis(S, K), tol)]
@@ -232,7 +245,8 @@ end
 
 function _overlaps(I, J, periodic::Bool)
     out = Tuple{Float64,Float64}[]
-    for (a0, a1) in I, (b0, b1) in J, k in (periodic ? (-1, 0, 1) : (0,))
+    # (periodic intervals may start below 0 or end beyond 2π)
+    for (a0, a1) in I, (b0, b1) in J, k in (periodic ? (-2:2) : (0:0))
         lo, hi = max(a0, b0 + 2π * k), min(a1, b1 + 2π * k)
         hi > lo + 1e-12 || continue
         any(o -> abs(mod(o[1] - lo + π, 2π) - π) < 1e-12 && abs(o[2] - o[1] - (hi - lo)) < 1e-12, out) && continue
@@ -261,6 +275,13 @@ function _cut2d(fd::_FaceData, K, s1, s2, tol)
     end
     m3 = _eval(K, (s1 + s2) / 2)
     k = _uscale(S)
+    if K isa _Quart       # the image (by whole turns) inside the face
+        g = _quart2(S, K.C)
+        T = 2π * S.r
+        cands = [_genpiece(_shift(g, j * T), s1, s2) for j in -2:2]
+        i = something(findfirst(q -> _locate(_mid(q), fd.loops2, tol) != :outside, cands), 3)
+        return cands[i]
+    end
     if K isa _Circ && _isellipse(K.C)
         us = [q[1] for q in _images(fd, a3, tol)]
         isempty(us) && (us = [S.sense * k * _theta(S, a3)])
@@ -296,8 +317,13 @@ function _cutwrap(fd::_FaceData, K, s1, s2, tol)
     abs(hi - lo - T) <= 1e3 * tol || return [p]
     ua, ub = p.a[1], p.b[1]
     out = Piece[]
-    for q in _split(p, [(x - ua) / (ub - ua) for x in (lo, hi) if min(ua, ub) + tol < x < max(ua, ub) - tol])
-        m = (q.a[1] + q.b[1]) / 2
+    fr = if _isgen(p)
+        [t for x in (lo, hi) for t in _roots(p, y -> y[1] - x, tol)]
+    else
+        [(x - ua) / (ub - ua) for x in (lo, hi) if min(ua, ub) + tol < x < max(ua, ub) - tol]
+    end
+    for q in _split(p, fr)
+        m = _mid(q)[1]
         shift = m > hi ? -T : m < lo ? T : 0.0
         push!(out, shift == 0 ? q : _shiftu(q, shift))
     end
@@ -305,7 +331,7 @@ function _cutwrap(fd::_FaceData, K, s1, s2, tol)
 end
 function _shiftu(q::Piece, d)
     g = q.g
-    Piece(_add(q.a, (d, 0.0)), _add(q.b, (d, 0.0)), q.c, q.r, q.φ, _isgen(q) ? _Trig(_add(g.p0, (d, 0.0)), g.u, g.w, g.l, g.t0) : g)
+    Piece(_add(q.a, (d, 0.0)), _add(q.b, (d, 0.0)), q.c, q.r, q.φ, _isgen(q) ? _shift(g, d) : g)
 end
 
 # a coedge of a solid as a curve with a parameter range
@@ -313,7 +339,7 @@ function _curve(s::Solid, e::Coedge)
     a, b = s.vertices[e.a], s.vertices[e.b]
     e.k == 0 && return (_Line(a, _unit(_sub(b, a))), 0.0, _norm(_sub(b, a)))
     C = _circle(s, e)
-    K = _Circ(_withnormal(C, _arcnormal(s, e)))
+    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
     θ = _par(K, a)
     (K, θ, θ + _sweep(s, e))
 end
@@ -355,10 +381,10 @@ end
 
 # An edge of a result face in space: end points and, for arcs, the circle (counterclockwise
 # about its normal from a to b; a full circle if a == b).
-const _E3 = Tuple{V3,V3,Union{Nothing,Circle3}}
+const _E3 = Tuple{V3,V3,Union{Nothing,_Curve3}}
 
-_e3(s::Solid, e::Coedge) = (s.vertices[e.a], s.vertices[e.b], e.k == 0 ? nothing : _withnormal(_circle(s, e), _arcnormal(s, e)))
-_reverse3((a, b, C)::_E3) = (b, a, C === nothing ? nothing : _withnormal(C, _mul(C.n, -1)))
+_e3(s::Solid, e::Coedge) = (s.vertices[e.a], s.vertices[e.b], e.k == 0 ? nothing : _oriented(s, e))
+_reverse3((a, b, C)) = (b, a, C === nothing ? nothing : _reversed(C))
 
 function _lift(fd::_FaceData, p::Piece)
     S = fd.surface
@@ -378,6 +404,7 @@ function _lift(fd::_FaceData, p::Piece)
         _dot(_cross(_sub(a, C.c), t3), C.n) < 0 && (C = Circle3(C.c, _mul(C.n, -1), C.r))
         return (a, b, C)
     end
+    _isgen(p) && p.g isa _Quart2 && return (a, b, p.φ > 0 ? p.g.C : _reversed(p.g.C))
     if _isgen(p)       # an ellipse: in a plane from its axes, on a cylinder through the section plane
         if S isa PlaneSurface
             fr = _frame(S)
@@ -462,8 +489,9 @@ end
 
 # --- stitching the result ---------------------------------------------------------------
 
-function _circleid!(cs::Vector{Circle3}, C::Circle3, tol)
+function _circleid!(cs::AbstractVector, C::Circle3, tol)
     for (k, D) in enumerate(cs)
+        D isa Circle3 || continue
         abs(C.r - D.r) <= tol && abs(C.r2 - D.r2) <= tol && _norm(_sub(C.c, D.c)) <= tol || continue
         _isellipse(C) && abs(abs(_dot(C.e1, D.e1)) - 1) > 1e-9 && continue
         d = _dot(C.n, D.n)
@@ -476,7 +504,7 @@ end
 function _assemble(pieces, tol)
     mt = 100 * tol
     ix = _PointIndex{V3}(mt)
-    circles = Circle3[]
+    circles = _Curve3[]
     fs = Face[]
     for (S, lps) in pieces
         loops = Vector{Coedge}[]
@@ -534,7 +562,6 @@ function _heal(s::Solid, tol)
                     θa = _cangle(C, V[e.a])
                     for v in used
                         (v == e.a || v == e.b) && continue
-                        d = _sub(V[v], C.c)
                         _oncurve(C, V[v], tol) || continue
                         f = mod(sign(e.k) * (_cangle(C, V[v]) - θa), 2π) / φ
                         1e-12 < f < 1 - 1e-12 && push!(mids, (f, v))

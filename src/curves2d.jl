@@ -2,9 +2,15 @@
 # segments and circular arcs, point location, areas and the arrangement that splits a
 # face along cut curves.
 
+# Curves of trigonometric pieces in a 2D domain, with the parameter t0 where a piece
+# starts: _q, _dq, _ddq (point and derivatives at t), _retime (the same curve from another
+# start), _shift (moved along u), _implicit (a function vanishing on the curve, about a
+# distance) and _dqbound (a bound of |Q'|).
+abstract type _Curve2 end
+
 # A curve Q(t) = p0 + u cos t + w sin t + l t: an ellipse (l = 0) in a plane, or the sine
 # curve of an ellipse on an unrolled cylinder (u, w vertical, l horizontal).
-struct _Trig
+struct _Trig <: _Curve2
     p0::V2
     u::V2
     w::V2
@@ -24,7 +30,7 @@ struct Piece
     c::V2
     r::Float64
     φ::Float64
-    g::_Trig
+    g::_Curve2
 end
 Piece(a::V2, b::V2, c::V2, r::Real, φ::Real) = Piece(a, b, c, Float64(r), Float64(φ), _NOTRIG)
 _seg(a::V2, b::V2) = Piece(a, b, (0.0, 0.0), 0.0, 0.0)
@@ -34,17 +40,22 @@ _isgen(p::Piece) = p.r < 0
 _q(g::_Trig, t) = _add(g.p0, _add(_mul(g.u, cos(t)), _add(_mul(g.w, sin(t)), _mul(g.l, t))))
 _dq(g::_Trig, t) = _add(_mul(g.u, -sin(t)), _add(_mul(g.w, cos(t)), g.l))
 _ddq(g::_Trig, t) = _add(_mul(g.u, -cos(t)), _mul(g.w, -sin(t)))
+_retime(g::_Trig, t0) = _Trig(g.p0, g.u, g.w, g.l, Float64(t0))
+_shift(g::_Trig, d) = _Trig(_add(g.p0, (d, 0.0)), g.u, g.w, g.l, g.t0)
+_dqbound(g::_Trig, lo, hi) = _norm(g.u) + _norm(g.w) + _norm(g.l)
 _tof(p::Piece, s) = p.g.t0 + p.φ * s
 # the trigonometric piece of Q from t0 to t1
 function _trigpiece(p0::V2, u::V2, w::V2, l::V2, t0, t1)
     g = _Trig(p0, u, w, l, Float64(t0))
     Piece(_q(g, t0), _q(g, t1), (0.0, 0.0), -1.0, Float64(t1 - t0), g)
 end
-_subtrig(p::Piece, a::V2, b::V2, s0, s1) = Piece(a, b, (0.0, 0.0), -1.0, p.φ * (s1 - s0), _Trig(p.g.p0, p.g.u, p.g.w, p.g.l, _tof(p, s0)))
+_subtrig(p::Piece, a::V2, b::V2, s0, s1) = Piece(a, b, (0.0, 0.0), -1.0, p.φ * (s1 - s0), _retime(p.g, _tof(p, s0)))
+# a piece of a curve from parameter t0 to t1
+_genpiece(g::_Curve2, t0, t1) = (h = _retime(g, t0); Piece(_q(h, t0), _q(h, t1), (0.0, 0.0), -1.0, Float64(t1 - t0), h))
 _ang(c::V2, p::V2) = atan(p[2] - c[2], p[1] - c[1])
 _θa(p::Piece) = _ang(p.c, p.a)
 _polar(c::V2, r, θ) = (c[1] + r * cos(θ), c[2] + r * sin(θ))
-_rev(p::Piece) = _isgen(p) ? Piece(p.b, p.a, p.c, p.r, -p.φ, _Trig(p.g.p0, p.g.u, p.g.w, p.g.l, p.g.t0 + p.φ)) : Piece(p.b, p.a, p.c, p.r, -p.φ)
+_rev(p::Piece) = _isgen(p) ? Piece(p.b, p.a, p.c, p.r, -p.φ, _retime(p.g, p.g.t0 + p.φ)) : Piece(p.b, p.a, p.c, p.r, -p.φ)
 
 # the arc of the circle (c, r) from angle θ over the signed sweep φ
 _arcpiece(c::V2, r, θ, φ) = Piece(_polar(c, r, θ), _polar(c, r, θ + φ), c, r, φ)
@@ -77,7 +88,7 @@ _trigint(f, p::Piece) = _gaussn(f, 0.0, 1.0, max(4, ceil(Int, abs(p.φ) / (π / 
 
 # signed area contribution ½∮(x dy - y dx)
 function _areapart(p::Piece)
-    if _isgen(p) && p.g.l == (0.0, 0.0)      # an ellipse: in closed form
+    if _isgen(p) && p.g isa _Trig && p.g.l == (0.0, 0.0)      # an ellipse: in closed form
         g = p.g
         t0, t1 = g.t0, g.t0 + p.φ
         return (_wedge(g.p0, g.u) * (cos(t1) - cos(t0)) + _wedge(g.p0, g.w) * (sin(t1) - sin(t0)) + _wedge(g.u, g.w) * p.φ) / 2
@@ -134,6 +145,7 @@ end
 
 # y-monotone parts of a piece, as pieces (arcs are split at their top and bottom points)
 function _monotone(p::Piece)
+    _isgen(p) && !(p.g isa _Trig) && return _gmonotone(p, 2)
     if _isgen(p)      # split where y'(t) = w₂ cos t - u₂ sin t + l₂ = 0
         g = p.g
         A, B = g.w[2], -g.u[2]
@@ -234,7 +246,8 @@ function _meetpoints(p::Piece, q::Piece, tol)
     if _isgen(p) || _isgen(q)
         g, o = _isgen(p) ? (p, q) : (q, p)
         for x in _rootpoints(g, _implicit(o), tol; lip = _lipschitz(o))
-            _onpiece(o, x, tol) && push!(out, x)        # (x is on g by construction)
+            # (x is on g by construction); roots next to ends already found are the ends
+            _onpiece(o, x, tol) && !any(y -> _norm(_sub(x, y)) <= 100tol, out) && push!(out, x)
         end
     elseif !_isarc(p) && !_isarc(q)
         r, s = _sub(p.b, p.a), _sub(q.b, q.a)
@@ -281,6 +294,7 @@ end
 # An implicit function of a piece's curve, about the distance near it: the line of a
 # segment, the circle of an arc, an ellipse, or the graph of a sine curve.
 function _implicit(o::Piece)
+    _isgen(o) && !(o.g isa _Trig) && return _implicit(o.g)
     if _isgen(o)
         g = o.g
         if g.l == (0.0, 0.0)
@@ -296,10 +310,34 @@ function _implicit(o::Piece)
     x -> _wedge(d, _sub(x, o.a))
 end
 
+# a root of f between a and b with f(a), f(b) of opposite signs (regula falsi, Illinois)
+function _illinois(f, a, b, fa, fb)
+    fa == 0 && return a
+    fb == 0 && return b
+    side = 0
+    c = a
+    for _ in 1:100
+        c = (a * fb - b * fa) / (fb - fa)
+        fc = f(c)
+        (fc == 0 || abs(b - a) <= 1e-15 * max(1.0, abs(a), abs(b))) && return c
+        if (fc > 0) == (fb > 0)
+            b, fb = c, fc
+            side == -1 && (fa /= 2)
+            side = -1
+        else
+            a, fa = c, fc
+            side == 1 && (fb /= 2)
+            side = 1
+        end
+    end
+    c
+end
+
 # A Lipschitz bound of the implicit function of a piece (all are about a distance).
 function _lipschitz(o::Piece)
     _isgen(o) || return 1.0
     g = o.g
+    g isa _Trig || return 1.0
     g.l == (0.0, 0.0) && return 1.0
     sqrt(1 + ((abs(g.u[2]) + abs(g.w[2])) / abs(g.l[1]))^2)
 end
@@ -308,8 +346,9 @@ end
 # changes sign (a root, by bisection) or cannot vanish: with |F'| ≤ M, a root (or two)
 # within an interval needs |F(a)| + |F(b)| ≤ M (b - a). Tiny intervals left over are
 # touching points if F is within tol there.
-function _rootpoints(g::Piece, F, tol; lip = 1.0)
-    M = lip * (_norm(g.g.u) + _norm(g.g.w) + _norm(g.g.l)) * abs(g.φ) * 1.01
+_rootpoints(g::Piece, F, tol; lip = 1.0) = [_at(g, s) for s in _roots(g, F, tol; lip)]
+function _roots(g::Piece, F, tol; lip = 1.0)
+    M = lip * _dqbound(g.g, minmax(g.g.t0, g.g.t0 + g.φ)...) * abs(g.φ) * 1.01
     h(s) = F(_at(g, s))
     roots = Tuple{Float64,Float64}[]          # (s, |F|)
     N = 16
@@ -327,16 +366,10 @@ function _rootpoints(g::Piece, F, tol; lip = 1.0)
             elseif h1 == 0
                 push!(roots, (s1, 0.0))
             else
-                a, b, ha = s0, s1, h0
-                for _ in 1:60
-                    m = (a + b) / 2
-                    hm = h(m)
-                    (hm > 0) == (ha > 0) ? ((a, ha) = (m, hm)) : (b = m)
-                end
-                push!(roots, ((a + b) / 2, 0.0))
+                push!(roots, (_illinois(h, s0, s1, h0, h1), 0.0))
             end
             # an interval with a sign change may hold three roots: keep looking unless excluded
-            (s1 - s0) > 1e-9 && abs(h0) + abs(h1) < M * (s1 - s0) && abs(h0) > tol && abs(h1) > tol &&
+            (s1 - s0) > 1e-6 && abs(h0) + abs(h1) < M * (s1 - s0) && abs(h0) > tol && abs(h1) > tol &&
                 push!(stack, ((s0 + s1) / 2, s1), (s0, (s0 + s1) / 2))
         elseif abs(h0) + abs(h1) <= M * (s1 - s0)
             if s1 - s0 < 1e-9
@@ -351,17 +384,47 @@ function _rootpoints(g::Piece, F, tol; lip = 1.0)
     # roots found more than once (bisected, and as nearby touching candidates): keep the
     # most exact of each cluster
     sort!(roots)
-    out = V2[]
+    out = Float64[]
     i = 1
     while i <= length(roots)
         j = i
         while j < length(roots) && roots[j+1][1] - roots[j][1] <= 1e-7
             j += 1
         end
-        push!(out, _at(g, argmin(last, roots[i:j])[1]))
+        push!(out, argmin(last, roots[i:j])[1])
         i = j + 1
     end
     out
+end
+
+# Monotone parts in the coordinate k of a piece of a general curve: split where the
+# derivative vanishes (sign changes on a fine sampling, refined by bisection).
+function _gmonotone(p::Piece, k::Int)
+    N = max(64, ceil(Int, abs(p.φ) * 64))
+    d(s) = _dq(p.g, _tof(p, s))[k] * sign(p.φ)
+    cuts = Float64[]
+    prev = d(0.0)
+    for i in 1:N
+        s1 = i / N
+        cur = d(s1)
+        if cur == 0           # a sample on a turning point
+            i < N && push!(cuts, s1)
+        elseif prev != 0 && (prev > 0) != (cur > 0)
+            a, b, da = (i - 1) / N, s1, prev
+            for _ in 1:50
+                m = (a + b) / 2
+                dm = d(m)
+                (dm > 0) == (da > 0) ? ((a, da) = (m, dm)) : (b = m)
+            end
+            m = (a + b) / 2
+            1e-12 < m < 1 - 1e-12 && push!(cuts, m)
+        end
+        prev = cur
+    end
+    isempty(cuts) && return (p,)
+    ts = [0.0; cuts; 1.0]
+    ends = [p.a; [_at(p, t) for t in ts[2:end-1]]; p.b]
+    Tuple(_subtrig(p, ends[i], ends[i+1], ts[i], ts[i+1]) for i in 1:length(ts)-1)
 end
 
 # parameter of a point on a piece, in [0, 1]

@@ -39,11 +39,12 @@ end
 # vertical strips of the unrolled surface, each cut into quads between its boundary pieces
 # (and into rows where the meridian curves); triangles collapsed at an apex are dropped
 function _revmesh!(tris, ix, S::_RevSurface, lps, n)
-    pieces = reduce(vcat, lps)
+    # pieces monotone in u, so that each crosses a vertical line at most once
+    pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : (p,))]
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
     step = 2π * _uscale(S) / n
     us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / step) + 1)))]))
-    vat(p, u) = _isgen(p) ? _q(p.g, (u - p.g.p0[1]) / p.g.l[1])[2] : p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
+    vat(p, u) = _isgen(p) ? _vatu(p, u) : p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
     P(u, v) = get!(ix, _revpoint(S, u, v))
     tri!(a, b, c) = (a != b && b != c && a != c) && push!(tris, (a, b, c))
     vs = _vstep(S, n)
@@ -64,6 +65,17 @@ function _revmesh!(tris, ix, S::_RevSurface, lps, n)
             end
         end
     end
+end
+
+# v where a u-monotone general piece crosses u (bisection)
+function _vatu(p::Piece, u)
+    lo, hi = 0.0, 1.0
+    up = p.b[1] > p.a[1]
+    for _ in 1:60
+        m = (lo + hi) / 2
+        (_at(p, m)[1] < u) == up ? (lo = m) : (hi = m)
+    end
+    _at(p, (lo + hi) / 2)[2]
 end
 
 """

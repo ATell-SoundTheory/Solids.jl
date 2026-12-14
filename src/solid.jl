@@ -10,7 +10,9 @@ semi-axis `r` along the unit vector `e1 ⟂ n` and `r2` along `n × e1`. Points 
 `c + r cos t e1 + r2 sin t (n × e1)`, and arcs run counterclockwise about `n` (or about
 `-n`, see [`Coedge`](@ref)).
 """
-struct Circle3
+abstract type _Curve3 end
+
+struct Circle3 <: _Curve3
     c::V3
     n::V3
     r::Float64
@@ -22,7 +24,12 @@ _isellipse(C::Circle3) = C.r2 != C.r
 # the same curve with the normal n (±C.n): the parameter runs the other way if flipped
 _withnormal(C::Circle3, n::V3) = _isellipse(C) ? Circle3(C.c, n, C.r, C.e1, C.r2) : Circle3(C.c, n, C.r)
 # the curve moved by a map of points and directions
-_movecurve(C::Circle3, P, D, n::V3) = _isellipse(C) ? Circle3(P(C.c), n, C.r, _unit(D(C.e1)), C.r2) : Circle3(P(C.c), n, C.r)
+# (mirrors flip the normal: the reversed loops run counterclockwise about it again)
+function _movecurve(C::Circle3, P, D, flip::Bool)
+    n = _mul(_unit(D(C.n)), flip ? -1 : 1)
+    _isellipse(C) ? Circle3(P(C.c), n, C.r, _unit(D(C.e1)), C.r2) : Circle3(P(C.c), n, C.r)
+end
+_reversed(C::Circle3) = _withnormal(C, _mul(C.n, -1))
 # whether p lies on the curve (within tol)
 function _oncurve(C::Circle3, p::V3, tol)
     d = _sub(p, C.c)
@@ -71,11 +78,11 @@ loop) for the solid to be closed, see [`check`](@ref).
 """
 struct Solid
     vertices::Vector{V3}
-    circles::Vector{Circle3}
+    circles::Vector{_Curve3}
     faces::Vector{Face}
 end
 
-Solid() = Solid(V3[], Circle3[], Face[])
+Solid() = Solid(V3[], _Curve3[], Face[])
 
 function Solid(polygons::AbstractVector; tol = nothing)
     pts = [_v3(p) for poly in polygons for loop in poly for p in loop]
@@ -129,6 +136,11 @@ end
 
 _circle(s::Solid, e::Coedge) = s.circles[abs(e.k)]
 _arcnormal(s::Solid, e::Coedge) = _mul(_circle(s, e).n, sign(e.k))
+# the curve of a coedge, oriented so that its parameter runs from e.a to e.b
+function _oriented(s::Solid, e::Coedge)
+    C = _circle(s, e)
+    C isa Circle3 ? _withnormal(C, _arcnormal(s, e)) : e.k > 0 ? C : _reversed(C)
+end
 _circleframe(C::Circle3) = (C.e1, _cross(C.n, C.e1))
 _cangle(C::Circle3, p::V3) = ((e1, e2) = _circleframe(C); d = _sub(p, C.c); atan(_dot(d, e2) / C.r2, _dot(d, e1) / C.r))
 _cpoint(C::Circle3, θ) = ((e1, e2) = _circleframe(C); _add(C.c, _add(_mul(e1, C.r * cos(θ)), _mul(e2, C.r2 * sin(θ)))))
@@ -176,6 +188,7 @@ function _planeloop(s::Solid, S::PlaneSurface, l)
 end
 
 # a circle about the axis of a surface of revolution (rather than a meridian circle)
+_isparallel(S::_RevSurface, C::_Curve3, tol) = false
 _isparallel(S::_RevSurface, C::Circle3, tol) = !_isellipse(C) && abs(abs(_dot(C.n, S.a)) - 1) < 1e-9 && _norm(_radial(S, C.c)) <= tol
 _onaxis(S::_RevSurface, p::V3) = _norm(_radial(S, p)) <= 1e-9 * _uscale(S)
 
@@ -196,7 +209,15 @@ function _revloops(s::Solid, S::_RevSurface, loops)
         pieces = Piece[]
         for (j, e) in enumerate(l)
             q = s.vertices[e.b]
-            if e.k != 0 && _isellipse(_circle(s, e))      # a plane section of a cylinder
+            if e.k != 0 && _circle(s, e) isa Quartic3     # where cylinders cross
+                C = _circle(s, e)
+                t0 = _cangle(C, s.vertices[e.a])
+                g = _quart2(S, C)
+                g = _shift(g, u - _q(g, t0)[1])
+                p = _genpiece(g, t0, t0 + sign(e.k) * _sweep(s, e))
+                u2, v2 = p.b[1], _vpar(S, s.vertices[e.b])
+                push!(pieces, Piece((u, v), (u2, v2), p.c, p.r, p.φ, p.g))
+            elseif e.k != 0 && _isellipse(_circle(s, e))      # a plane section of a cylinder
                 C = _circle(s, e)
                 t0 = _cangle(C, s.vertices[e.a])
                 q = _ellsine(S, C, u, t0, t0 + sign(e.k) * _sweep(s, e))
@@ -453,7 +474,7 @@ Move a solid by a PGA3D motor (any composition of rotations and translations): v
 circles and surfaces are transformed by the sandwich product.
 """
 function transform(s::Solid, M::PGA.Motor)
-    Solid([_move(M, p) for p in s.vertices], [_movecurve(C, p -> _move(M, p), d -> _dir(M, d), _unit(_dir(M, C.n))) for C in s.circles],
+    Solid([_move(M, p) for p in s.vertices], _Curve3[_movecurve(C, p -> _move(M, p), d -> _dir(M, d), false) for C in s.circles],
           [Face(_transform(f.surface, M), f.loops) for f in s.faces])
 end
 (M::PGA.Motor)(s::Solid) = transform(s, M)
@@ -471,6 +492,6 @@ rotate(s::Solid, axis::PGA.Line, θ) = transform(s, PGA.rotation(axis, θ))
 function mirror(s::Solid, pl::PGA.Plane)
     # a reflection turns counterclockwise arcs clockwise: the reversed loops run
     # counterclockwise again about the negated reflected circle normals
-    Solid([_move(pl, p) for p in s.vertices], [_movecurve(C, p -> _move(pl, p), d -> _dir(pl, d), _mul(_unit(_dir(pl, C.n)), -1)) for C in s.circles],
+    Solid([_move(pl, p) for p in s.vertices], _Curve3[_movecurve(C, p -> _move(pl, p), d -> _dir(pl, d), true) for C in s.circles],
           [Face(_reflect(f.surface, pl), [reverse!([reverse(e) for e in l]) for l in f.loops]) for f in s.faces])
 end
