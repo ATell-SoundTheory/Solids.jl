@@ -44,6 +44,25 @@ function _movecurve(C::Traced3, P, D, flip::Bool)
 end
 
 # the reference point and derivative at τ
+# the reference point, first and second derivative at τ
+function _refeval2(R::_TraceRef, τ)
+    if R.closed
+        c1, s1 = cos(τ), sin(τ)
+        c, s = 1.0, 0.0
+        x, d, dd = R.c[1], (0.0, 0.0, 0.0), (0.0, 0.0, 0.0)
+        for k in 1:(length(R.c)-1)÷2
+            c, s = c * c1 - s * s1, s * c1 + c * s1
+            a, b = R.c[2k], R.c[2k+1]
+            x = _add(x, _add(_mul(a, c), _mul(b, s)))
+            d = _add(d, _mul(_sub(_mul(b, c), _mul(a, s)), k))
+            dd = _sub(dd, _mul(_add(_mul(a, c), _mul(b, s)), k^2))
+        end
+        return x, d, dd
+    end
+    x, d = _refeval(R, τ)
+    h = 1e-4 * (R.hi - R.lo)
+    x, d, _mul(_sub(_refeval(R, τ + h)[2], _refeval(R, τ - h)[2]), 1 / 2h)
+end
 function _refeval(R::_TraceRef, τ)
     if R.closed
         c1, s1 = cos(τ), sin(τ)
@@ -95,6 +114,15 @@ function _solve3((r1, r2, r3), f)
     _mul(_add(_mul(c23, f[1]), _add(_mul(c31, f[2]), _mul(c12, f[3]))), 1 / det)
 end
 
+# the point and its derivative by s
+function _cpointd(C::Traced3, s)
+    τ = C.dir * s
+    C.ref.closed && (τ = mod(τ, 2π))
+    x = _tpoint(C.S1, C.S2, C.ref, τ)
+    P, d, dd = _refeval2(C.ref, τ)
+    xd = _solve3((_normal_at(C.S1, x), _normal_at(C.S2, x), d), (0.0, 0.0, _dot(d, d) - _dot(_sub(x, P), dd)))
+    _apply(C, x), _mul(_matv(C.Q, xd), C.dir)
+end
 _cpoint(C::Traced3, s) = (τ = C.dir * s; _apply(C, _tpoint(C.S1, C.S2, C.ref, C.ref.closed ? mod(τ, 2π) : τ)))
 function _cangle(C::Traced3, p::V3)
     R = C.ref
@@ -338,10 +366,43 @@ function _q(g::_Tr2, t)
     base = _trbase(g, t)
     (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π) + g.shift, _vpar(S, X))
 end
+# the domain point of a space point near the curve (u unwrapped about base)
+function _tmap(g::_Tr2, X::V3, base)
+    S = g.S
+    S isa PlaneSurface && return _to2d(_frame(S), X)
+    S isa SphereSurface && return _proj(S, X)
+    θ = _theta(S, X)
+    (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π) + g.shift, _vpar(S, X))
+end
+# Q' by the chain rule: the space derivative through the derivative of the domain map
 function _dq(g::_Tr2, t)
-    h = 1e-3
-    a, b, c, d = _q(g, t + 2h), _q(g, t + h), _q(g, t - h), _q(g, t - 2h)
-    ((8 * (b[1] - c[1]) - (a[1] - d[1])) / (12h), (8 * (b[2] - c[2]) - (a[2] - d[2])) / (12h))
+    X, Xd = _cpointd(g.C, t)
+    _dmap(g.S, X, Xd)
+end
+_dmap(S::PlaneSurface, X, Xd) = _dir2d(_frame(S), Xd)
+function _dmap(S::_RevSurface, X, Xd)
+    w = _radial(S, X)
+    wd = _sub(Xd, _mul(S.a, _dot(Xd, S.a)))
+    ρ = _norm(w)
+    θd = _dot(_cross(w, wd), S.a) / ρ^2
+    ρd, hd = _dot(w, wd) / ρ, _dot(Xd, S.a)
+    vd = if S isa CylinderSurface
+        hd
+    elseif S isa ConeSurface
+        ρd * sin(S.β) + hd * cos(S.β)
+    else
+        h = _height(S, X)
+        S.r * ((ρ - S.R) * hd - h * ρd) / ((ρ - S.R)^2 + h^2)
+    end
+    (S.sense * _uscale(S) * θd, vd)
+end
+function _dmap(S::SphereSurface, X, Xd)
+    x, xd = _mul(_sub(X, S.c), 1 / S.r), _mul(Xd, 1 / S.r)
+    t, td = _dot(x, S.d), _dot(xd, S.d)
+    y = _sub(x, _mul(S.d, t))
+    yd = _add(_mul(_sub(xd, _mul(S.d, td)), 1 / (1 - t)), _mul(y, td / (1 - t)^2))
+    e1, e2 = _sframe(S)
+    (S.r * _dot(yd, e1), S.r * _dot(yd, e2))
 end
 function _ddq(g::_Tr2, t)
     h = 1e-3
@@ -355,6 +416,29 @@ _dqbound(g::_Tr2, lo, hi) = 1.5 * g.dqmax + 1e-9
 
 # probes of a traced curve in a face's domain: the whole curve, by turns on surfaces of
 # revolution (as many as cross the face)
+# pieces of the image of g over [a, b], split where it jumps (a torus's v wraps at the
+# back of the tube, which no face contains)
+function _nojumps(g::_Tr2, a, b)
+    g.S isa TorusSurface || return [_genpiece(g, a, b)]
+    N = 512
+    ts = range(a, b; length = N + 1)
+    vs = [_q(g, t)[2] for t in ts]
+    J = π * g.S.r
+    cuts = Float64[]
+    for k in 1:N
+        abs(vs[k+1] - vs[k]) > J || continue
+        lo, hi = ts[k], ts[k+1]
+        for _ in 1:60
+            m = (lo + hi) / 2
+            abs(_q(g, m)[2] - vs[k]) > J ? (hi = m) : (lo = m)
+        end
+        push!(cuts, lo, hi)
+    end
+    isempty(cuts) && return [_genpiece(g, a, b)]
+    ends = [a; cuts; b]
+    [_genpiece(g, ends[i], ends[i+1]) for i in 1:2:length(ends)-1 if ends[i+1] > ends[i]]
+end
+
 function _trprobes(fd, K::_TrK, R)
     S = fd.surface
     g = _tr2(S, K.C)
@@ -366,10 +450,10 @@ function _trprobes(fd, K::_TrK, R)
         n = ceil(Int, (hi - lo + 2R) / T) + 1
         c = (lo + hi) / 2 - _q(g, a)[1]
         tc = a + 2π * c / (T * S.sense * g.wind)
-        return [_genpiece(g, tc - 2π * n, tc + 2π * n)]
+        return _nojumps(g, tc - 2π * n, tc + 2π * n)
     end
     umin, umax = extrema(_q(g, t)[1] for t in range(a, b; length = 129))
-    [_genpiece(_shift(g, k * T), a, b) for k in floor(Int, (lo - R - umax) / T):ceil(Int, (hi + R - umin) / T)]
+    [p for k in floor(Int, (lo - R - umax) / T):ceil(Int, (hi + R - umin) / T) for p in _nojumps(_shift(g, k * T), a, b)]
 end
 function _trcut(fd, K::_TrK, s1, s2, tol)
     S = fd.surface

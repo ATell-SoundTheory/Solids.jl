@@ -87,25 +87,23 @@ _unit2(v::V2) = _mul(v, 1 / _norm(v))
 _trigint(f, p::Piece) = _gaussconv(f, 0.0, 1.0, max(4, ceil(Int, abs(p.φ) / (π / 8))))
 
 # signed area contribution ½∮(x dy - y dx)
-function _areapart(p::Piece)
+function _areapart(p::Piece; fast = false)
     if _isgen(p) && p.g isa _Trig && p.g.l == (0.0, 0.0)      # an ellipse: in closed form
         g = p.g
         t0, t1 = g.t0, g.t0 + p.φ
         return (_wedge(g.p0, g.u) * (cos(t1) - cos(t0)) + _wedge(g.p0, g.w) * (sin(t1) - sin(t0)) + _wedge(g.u, g.w) * p.φ) / 2
     end
     if _isgen(p)
-        return p.φ / 2 * _trigint(p) do s
-            τ = _tof(p, s)
-            x, d = _q(p.g, τ), _dq(p.g, τ)
-            x[1] * d[2] - x[2] * d[1]
-        end
+        f = s -> (τ = _tof(p, s); x = _q(p.g, τ); d = _dq(p.g, τ); x[1] * d[2] - x[2] * d[1])
+        n = max(4, ceil(Int, abs(p.φ) / (π / 8)))
+        return p.φ / 2 * (fast ? _gaussn(f, 0.0, 1.0, n) : _gaussconv(f, 0.0, 1.0, n))
     end
     _isarc(p) || return (p.a[1] * p.b[2] - p.b[1] * p.a[2]) / 2
     θ1 = _θa(p)
     θ2 = θ1 + p.φ
     (p.r * p.c[1] * (sin(θ2) - sin(θ1)) - p.r * p.c[2] * (cos(θ2) - cos(θ1)) + p.r^2 * p.φ) / 2
 end
-_area2(loop::AbstractVector{Piece}) = sum(_areapart, loop; init = 0.0)
+_area2(loop::AbstractVector{Piece}; fast = false) = sum(p -> _areapart(p; fast), loop; init = 0.0)
 
 # fraction along an arc of the point x on its circle (may be outside [0, 1])
 function _frac(p::Piece, x::V2)
@@ -235,7 +233,7 @@ end
 # --- intersections and splitting ----------------------------------------------------------
 
 # points where two pieces meet (proper crossings and touching points)
-function _meetpoints(p::Piece, q::Piece, tol)
+function _meetpoints(p::Piece, q::Piece, tol; dq = nothing)
     out = V2[]
     for x in (q.a, q.b)
         _onpiece(p, x, tol) && push!(out, x)
@@ -245,7 +243,7 @@ function _meetpoints(p::Piece, q::Piece, tol)
     end
     if _isgen(p) || _isgen(q)
         g, o = _isgen(p) ? (p, q) : (q, p)
-        for x in _rootpoints(g, _implicit(o), tol; lip = _lipschitz(o))
+        for x in _rootpoints(g, _implicit(o), tol; lip = _lipschitz(o), dq = g === p ? dq : nothing)
             # (x is on g by construction); roots next to ends already found are the ends
             _onpiece(o, x, tol) && !any(y -> _norm(_sub(x, y)) <= 100tol, out) && push!(out, x)
         end
@@ -346,9 +344,10 @@ end
 # changes sign (a root, by bisection) or cannot vanish: with |F'| ≤ M, a root (or two)
 # within an interval needs |F(a)| + |F(b)| ≤ M (b - a). Tiny intervals left over are
 # touching points if F is within tol there.
-_rootpoints(g::Piece, F, tol; lip = 1.0) = [_at(g, s) for s in _roots(g, F, tol; lip)]
-function _roots(g::Piece, F, tol; lip = 1.0)
-    M = lip * _dqbound(g.g, minmax(g.g.t0, g.g.t0 + g.φ)...) * abs(g.φ) * 1.01
+_rootpoints(g::Piece, F, tol; lip = 1.0, dq = nothing) = [_at(g, s) for s in _roots(g, F, tol; lip, dq)]
+# (dq: a bound of |Q'| over the piece, if known better than the curve's)
+function _roots(g::Piece, F, tol; lip = 1.0, dq = nothing)
+    M = lip * something(dq, _dqbound(g.g, minmax(g.g.t0, g.g.t0 + g.φ)...)) * abs(g.φ) * 1.01
     h(s) = F(_at(g, s))
     roots = Tuple{Float64,Float64}[]          # (s, |F|)
     N = 16
@@ -507,7 +506,7 @@ end
 # Group loops into regions: counterclockwise loops are outer boundaries, each clockwise
 # loop is a hole of the smallest outer loop around it (or bounds the outside).
 function _regions(loops::Vector{Vector{Piece}}, tol)
-    areas = map(_area2, loops)
+    areas = map(l -> _area2(l; fast = true), loops)       # (signs and sizes suffice here)
     outer = [k for k in eachindex(loops) if areas[k] > tol^2]
     regions = [[loops[k]] for k in outer]
     for k in eachindex(loops)
@@ -529,17 +528,30 @@ Split the plane along pieces (segments and arcs) and return the bounded regions 
 vectors of loops: the outer loop counterclockwise, then the holes clockwise.
 """
 function _arrangement(pieces::Vector{Piece}, tol)
-    pieces = filter(p -> _length(p) > tol, pieces)
+    # boxes (and for general pieces a bound of their speed from samples), to skip far pairs
+    function boxd(p)
+        _isgen(p) || return (_pbox(p)..., nothing)
+        q = [_at(p, s) for s in range(0.0, 1.0; length = 65)]
+        v = min(4 * maximum(k -> _norm(_sub(q[k+1], q[k])), 1:64) * 64 / abs(p.φ), _dqbound(p.g, minmax(p.g.t0, p.g.t0 + p.φ)...)) + 1e-9
+        m = v * abs(p.φ) / 64
+        ((minimum(first, q) - m, minimum(last, q) - m), (maximum(first, q) + m, maximum(last, q) + m), v)
+    end
+    B = map(boxd, pieces)
+    keep = [_isgen(p) ? (_norm(_sub(B[i][2], B[i][1])) > tol && _norm(_sub(p.a, p.b)) + abs(p.φ) > tol) : _length(p) > tol for (i, p) in enumerate(pieces)]
+    pieces, B = pieces[keep], B[keep]
+    ts = [Float64[] for _ in pieces]
+    for i in eachindex(pieces), j in i+1:length(pieces)
+        all(k -> B[i][1][k] <= B[j][2][k] + 10tol && B[j][1][k] <= B[i][2][k] + 10tol, 1:2) || continue
+        p, q = pieces[i], pieces[j]
+        xs = _isgen(p) ? _meetpoints(p, q, tol; dq = B[i][3]) : _meetpoints(q, p, tol; dq = B[j][3])
+        for x in xs
+            push!(ts[i], _param(p, x))
+            push!(ts[j], _param(q, x))
+        end
+    end
     atoms = Piece[]
     for (i, p) in enumerate(pieces)
-        ts = Float64[]
-        for (j, q) in enumerate(pieces)
-            i == j && continue
-            for x in _meetpoints(p, q, tol)
-                push!(ts, _param(p, x))
-            end
-        end
-        append!(atoms, _split(p, ts))
+        append!(atoms, _split(p, ts[i]))
     end
     ix = _PointIndex{V2}(tol)
     seen = Dict{Tuple{Int,Int},Vector{V2}}()     # node pair => midpoints of pieces so far

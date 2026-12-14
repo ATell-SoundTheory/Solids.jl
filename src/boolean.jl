@@ -212,10 +212,51 @@ end
 # 3D point of a point of the face's 2D domain
 _lift(fd::_FaceData, q::V2) = _to3d(fd.surface, q)
 
+# Points where a probe meets the loops of a face. A general probe is sampled once, and
+# searched only along runs of samples that come near each piece (within the distance the
+# curve can stray between samples).
+function _probemeets(pr::Piece, lps, tol)
+    _isgen(pr) || return [x for l in lps for p in l for x in _meetpoints(pr, p, tol)]
+    N = clamp(ceil(Int, 64 * abs(pr.φ) / 2π) + 16, 32, 4096)
+    ss = range(0.0, 1.0; length = N + 1)
+    pts = [_at(pr, s) for s in ss]
+    mg = _dqbound(pr.g, minmax(pr.g.t0, pr.g.t0 + pr.φ)...) * abs(pr.φ) / N + 10tol
+    out = V2[]
+    for l in lps, p in l
+        lo, hi = _pbox(p)
+        near(k) = all(j -> min(pts[k][j], pts[k+1][j]) - mg <= hi[j] && max(pts[k][j], pts[k+1][j]) + mg >= lo[j], 1:2)
+        k = 1
+        while k <= N
+            near(k) || (k += 1; continue)
+            a = k
+            while k <= N && near(k)
+                k += 1
+            end
+            sub = _subtrig(pr, pts[a], pts[k], ss[a], ss[k])
+            # the local speed: twice the fastest chord of the run
+            dq = min(4 * maximum(j -> _norm(_sub(pts[j+1], pts[j])), a:k-1) * N / abs(pr.φ), _dqbound(pr.g, 0.0, 0.0)) + 1e-9
+            for x in _meetpoints(sub, p, tol; dq)
+                any(y -> _norm(_sub(x, y)) <= 10tol, out) || push!(out, x)
+            end
+        end
+    end
+    out
+end
+# a bounding box of a piece (arcs: their whole circle)
+function _pbox(p::Piece)
+    _isarc(p) && return (_sub(p.c, (p.r, p.r)), _add(p.c, (p.r, p.r)))
+    if _isgen(p)
+        q = [_at(p, s) for s in range(0.0, 1.0; length = 65)]
+        m = _dqbound(p.g, minmax(p.g.t0, p.g.t0 + p.φ)...) * abs(p.φ) / 64
+        return ((minimum(first, q) - m, minimum(last, q) - m), (maximum(first, q) + m, maximum(last, q) + m))
+    end
+    (min.(p.a, p.b), max.(p.a, p.b))
+end
+
 # Parameter intervals of the curve inside or on the face (closed sets).
 function _hits(fd::_FaceData, K, tol)
     ts = Float64[]
-    for pr in _probes(fd, K, tol), l in fd.loops2, p in l, x in _meetpoints(pr, p, tol)
+    for pr in _probes(fd, K, tol), x in _probemeets(pr, fd.loops2, tol)
         push!(ts, _par(K, _lift(fd, x)))
     end
     # an open traced curve may end inside the face (where it leaves the box of both faces)
