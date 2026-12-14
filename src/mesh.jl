@@ -41,10 +41,12 @@ end
 
 """
     facetriangles(s; n = 64, tol = 0) -> (points, triangles, faceindex)
-    wireframe(s; n = 64, tol = 0) -> Vector{Tuple{String,Vector{NTuple{3,Float64}}}}
+    wireframe(s; n = 64, tol = 0, seams = true) -> Vector{Tuple{String,Vector{NTuple{3,Float64}}}}
 
 For viewers: the mesh of [`triangulate`](@ref) with the index of the face of each
 triangle (into `s.faces`), and the edges as named polylines (see [`edgename`](@ref)).
+Without `seams`, edges inside a smooth surface are left out: where a face meets itself
+(the seam of a cylinder) or another face of the same surface (halves of a sphere).
 """
 function facetriangles(s::Solid; n::Int = 64, tol::Real = 0)
     n = _res(n, tol)
@@ -58,9 +60,10 @@ function facetriangles(s::Solid; n::Int = 64, tol::Real = 0)
     end
     ix.pts, tris, fidx
 end
-function wireframe(s::Solid; n::Int = 64, tol::Real = 0)
+function wireframe(s::Solid; n::Int = 64, tol::Real = 0, seams::Bool = true)
     n = _res(n, tol)
-    map(_edgelist(s)) do e
+    es = seams ? _edgelist(s) : filter(e -> !_isseam(s, e), _edgelist(s))
+    map(es) do e
         pts = _samples(s, e, n)
         push!(pts, s.vertices[e.b])
         (edgename(s, e), pts)
@@ -75,6 +78,14 @@ surface: for smooth shading of [`facetriangles`](@ref) meshes). It is undefined 
 singular points such as the apex of a cone.
 """
 facenormal(f::Face, p) = _normal_at(f.surface, (Float64(p[1]), Float64(p[2]), Float64(p[3])))
+
+# an edge within a surface: between a face and itself, or two faces on the same surface
+function _isseam(s::Solid, e::Coedge)
+    fs = [f for f in s.faces for l in f.loops for c in l if c == e || c == reverse(e)]
+    length(fs) == 2 || return false
+    fs[1] === fs[2] && return true
+    _coincident(fs[1].surface, fs[2].surface, 1e3 * _tol(s)) == :same
+end
 
 _mesh!(tris, ix, s::Solid, f::Face, S::_RevSurface, lps, n) = _revmesh!(tris, ix, S, lps, n)
 function _mesh!(tris, ix, s::Solid, f::Face, S::PlaneSurface, lps, n)

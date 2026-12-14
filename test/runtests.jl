@@ -350,6 +350,11 @@ end
     @test ftris == tris && sort(unique(fidx)) == 1:length(s.faces)
     w = wireframe(s)
     @test length(w) == 24 && all(e -> length(e[2]) == 2 && occursin('|', e[1]), w)
+    @test length(wireframe(s; seams = false)) == 24
+    # seams: of a cylinder, and between the halves of a sphere
+    @test length(wireframe(cylinder((0, 0, 0), 1.0, 2.0))) - length(wireframe(cylinder((0, 0, 0), 1.0, 2.0); seams = false)) >= 1
+    @test length(wireframe(cylinder((0, 0, 0), 1.0, 2.0); seams = false)) == 2      # the rims
+    @test isempty(wireframe(sphere((0, 0, 0), 1.0); seams = false))
     # many aligned holes (degenerate for naive ear clipping)
     grid = setdiff(box((0, 0, 0), (60, 60, 5)), reduce(∪, [box((x, y, -1), (x + 4, y + 4, 6)) for x in 5:11:49, y in 5:11:49]))
     @test isvalid(grid) && genus(grid) == 25 && volume(grid) ≈ 16000
