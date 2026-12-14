@@ -586,6 +586,19 @@ end
     path(c) = 2(80 - 12) + 2(50 - 12) + 2π * (6 - c)
     @test volume(chamfer(rr, top, 1)) ≈ volume(rr) - 0.5 * path(1 / 3)
     @test volume(fillet(rr, top, 1)) ≈ volume(rr) - spandrel(1, π / 2) * path(k)
+    # an edge running into a wall is rounded exactly up to it (no notch in the wall)
+    mw = Model()
+    feature!(mw, "Base", p -> box((0, 0, 0), (20, 10, 2)))
+    feature!(mw, "Wall", p -> box((0, 0, 0), (2, 10, 10)); op = :join)
+    Lw = body(mw)
+    @test volume(fillet(Lw, "Base:+z|Base:-y", 1)) ≈ volume(Lw) - 18 * spandrel(1, π / 2)
+    # arcs running into the sides of flutes: rounded up to the flute walls (no flat ends)
+    fluted = setdiff(knob, reduce(∪, [cylinder((16.5cos(j * π / 4), 16.5sin(j * π / 4), 0), 2.5, 30) for j in 0:7]))
+    fr = fillet(fluted, "rev:1|rev:2", 0.8)
+    arcs = sum(Solids._sweep(fluted, e) for e in edges(fluted, "rev:1|rev:2")) / 2π
+    removed = volume(fluted) - volume(fr)
+    @test isvalid(fr) && !any(f -> f.name == "fillet" && f.surface isa Solids.PlaneSurface, fr.faces)
+    @test arcs < removed / (2π * (15 - 0.8k) * spandrel(0.8, π / 2)) < 1
     # in a model: the fillet modifies the body, keeping the other faces' names
     feature!(m, "Round", (p, m) -> fillet(body(m), "Hole:side|Plate:+z", 0.5); op = :modify)
     @test isempty(m.errors) && "Round:fillet" in facenames(body(m)) && "Hole:side" in facenames(body(m))

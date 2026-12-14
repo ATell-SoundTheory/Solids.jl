@@ -18,7 +18,7 @@ the overlap of the separate fillets. The new faces are named `"fillet"` or `"cha
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
 chamfer(s::Solid, edge, d::Real) = _blend(s, edge, Float64(d), :chamfer)
 
-function _blend(s::Solid, names, r::Float64, kind::Symbol)
+function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
     r > 0 || throw(ArgumentError("the size must be positive"))
     names = names isa AbstractString ? [names] : collect(names)
     es = Coedge[]
@@ -38,13 +38,50 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol)
     end
     cut, add = Solid[], Solid[]
     for e in es
+        f1, f2, _ = _edgefaces(s, e)
+        # an outside edge that runs into another face (a wall, the side of a hole) is rounded
+        # up to that face, as if the fillet went on and was cut off by it: the tool reaches
+        # well past the end and is trimmed by the face's surface, on the edge's side
+        ends = e.a == e.b ? Tuple{Int,Face}[] : [(v, f) for v in (e.a, e.b) if !(v in tight) for f in s.faces
+                                                  if f !== f1 && f !== f2 && any(l -> any(c -> v in (c.a, c.b), l), f.loops) && _trimmable(f.surface)]
         tool, convex = _blendtool(s, e, r, kind; tight)
+        if trim && convex && !isempty(ends)
+            mid = _edgemid(s, e)
+            L = 10 * _extent(s.vertices) + 10r
+            # (a long overrun may come out of the face again beyond a narrow feature: then
+            # shorter ones)
+            for k in (3.0, 1.5, 0.75)
+                t = try
+                    x, _ = _blendtool(s, e, r, kind; tight, long = Set(first.(ends)), reach = k * r)
+                    for (v, f) in ends
+                        # where nothing is beyond the face (the inside of a hole), the tool
+                        # may reach a little past it, which avoids faces on top of each other
+                        ε = _emptybeyond(s, e, v, r) ? 0.05r : 0.0
+                        ins = _inside(f.surface, mid)
+                        H = _halfsolid(f.surface, L, ins ? ε : -ε)
+                        x = ins ? x ∩ H : setdiff(x, H)
+                    end
+                    x
+                catch err
+                    err isa InterruptException && rethrow()
+                    nothing
+                end
+                t === nothing || (tool = t; break)
+            end
+        end
         # the new faces are named "fillet" or "chamfer"; the tool's others meet faces of s
         push!(convex ? cut : add, _rename(tool, Dict(n => string(kind) for n in facenames(tool))))
     end
     out = s
-    isempty(cut) || (out = setdiff(out, reduce(∪, cut)))
-    isempty(add) || (out = reduce(∪, add; init = out))
+    try
+        isempty(cut) || (out = setdiff(out, reduce(∪, cut)))
+        isempty(add) || (out = reduce(∪, add; init = out))
+    catch err
+        # (trimmed ends can meet in degenerate ways, e.g. tangent to the side of a hole:
+        # then the fillets end where their edges do)
+        (trim && !(err isa InterruptException)) || rethrow()
+        return _blend(s, names, r, kind; trim = false)
+    end
     out
 end
 
@@ -97,7 +134,47 @@ function _tangentat(s::Solid, e::Coedge, v::Int, x::Coedge)
     _norm(_cross(d1, d2)) < 1e-6
 end
 
-function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol; tight = Set{Int}())
+_trimmable(S) = S isa PlaneSurface || S isa CylinderSurface || S isa SphereSurface
+# the solid on the inside of a surface (the positive side of a plane's normal; the inside
+# of a cylinder or sphere), big enough to hold everything near the model
+# (grown by ε, outwards)
+function _halfsolid(S::PlaneSurface, L, ε = 0.0)
+    n = _normal(S.plane)
+    o = _mul(n, -_sdist(S, (0.0, 0.0, 0.0)) - ε)
+    u = _unit(_cross(n, abs(n[1]) < 0.9 ? (1.0, 0.0, 0.0) : (0.0, 1.0, 0.0)))
+    box((-L, -L, 0), (L, L, L)) |> (B -> transform(B, _framemotor(o, u, _cross(n, u))))
+end
+_halfsolid(S::CylinderSurface, L, ε = 0.0) = cylinder(S.r + ε, 2L; at = _framemotor(_sub(S.c, _mul(S.a, L)), S.e1, _cross(S.a, S.e1)))
+_halfsolid(S::SphereSurface, L, ε = 0.0) = sphere(S.c, S.r + ε)
+# whether there is no material just beyond the end v of edge e, near the corner
+function _emptybeyond(s::Solid, e::Coedge, v::Int, r)
+    f1, f2, e = _edgefaces(s, e)
+    p = s.vertices[v]
+    q = e.k == 0 ? s.vertices[v == e.a ? e.b : e.a] : _edgemid(s, e)
+    t = _unit(_sub(p, q))
+    if e.k != 0                       # along the circle, away from the edge
+        C = _circle(s, e)
+        t = _unit(_cross(C.n, _sub(p, C.c)))
+        _dot(t, _sub(p, q)) < 0 && (t = _mul(t, -1.0))
+    end
+    # (the faces' inward directions for the edge's direction in the first face)
+    te = v == e.b ? t : _mul(t, -1.0)
+    u1, u2, _ = _wedge(f1, f2, p, te)
+    x = _add(p, _add(_mul(t, 0.5r), _mul(_add(u1, u2), 0.25r)))
+    FS = [_FaceData(s, f) for f in s.faces]
+    _classify(x, (0.0, 0.0, 1.0), FS, 1e-9 * _extent(s.vertices)) == :outside
+end
+_inside(S::PlaneSurface, p) = _sdist(S, p) > 0
+_inside(S::CylinderSurface, p) = _norm(_radial(S, p)) < S.r
+_inside(S::SphereSurface, p) = _norm(_sub(p, S.c)) < S.r
+# a point in the middle of an edge
+function _edgemid(s::Solid, e::Coedge)
+    e.k == 0 && return _mul(_add(s.vertices[e.a], s.vertices[e.b]), 0.5)
+    pts = _samples(s, e, 256)
+    pts[cld(length(pts), 2)]
+end
+
+function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol; tight = Set{Int}(), long = Set{Int}(), reach = 3r)
     f1, f2, e = _edgefaces(s, e)
     if e.k == 0
         f1.surface isa PlaneSurface && f2.surface isa PlaneSurface ||
@@ -113,7 +190,8 @@ function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol; tight = Set{I
         # an outside edge's cutter reaches a little past the ends, to cut cleanly
         m = convex ? 0.01 * L + 10 * _tol(s) : 0.0
         sv, ev = _dot(z, t) > 0 ? (e.a, e.b) : (e.b, e.a)
-        m0, m1 = sv in tight ? 0.0 : m, ev in tight ? 0.0 : m
+        mover(v) = v in tight ? 0.0 : v in long && convex ? m + reach : m
+        m0, m1 = mover(sv), mover(ev)
         o = _sub(s.vertices[sv], _mul(z, m0))
         return extrude(s2, L + m0 + m1; at = _framemotor(o, u1, y)), convex
     end
@@ -144,7 +222,8 @@ function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol; tight = Set{I
         sv, ev = _dot(t, _cross(ax, rad)) > 0 ? (e.a, e.b) : (e.b, e.a)
         rad0 = _unit(_sub(s.vertices[sv], C.c))
         δ = convex ? 0.01φ + 10 * _tol(s) / R : 0.0
-        δ0, δ1 = sv in tight ? 0.0 : δ, ev in tight ? 0.0 : δ
+        δover(v) = v in tight ? 0.0 : v in long && convex ? δ + reach / R : δ
+        δ0, δ1 = δover(sv), δover(ev)
         if φ + δ0 + δ1 < 2π
             rad0 = _sub(_mul(rad0, cos(δ0)), _mul(_cross(ax, rad0), sin(δ0)))
             return revolve(s2, φ + δ0 + δ1; at = _framemotor(C.c, rad0, _cross(ax, rad0))), convex
