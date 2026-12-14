@@ -234,6 +234,15 @@ _par(K::_Quart, x::V3) = _cangle(K.C, x)
 _periodic(::_Quart) = true
 
 function _cylmeet(A::CylinderSurface, B::CylinderSurface, tol)
+    # equal radii with meeting axes: (x·a)² = (x·b)², two plane sections through the meet
+    w = _cross(A.a, B.a)
+    if abs(A.r - B.r) <= tol && abs(_dot(_sub(B.c, A.c), w)) <= tol * _norm(w)
+        d = _sub(B.c, A.c)       # the meet of the axes: A.c + s a = B.c + t b
+        ab = _dot(A.a, B.a)
+        s = (_dot(d, A.a) - ab * _dot(d, B.a)) / (1 - ab^2)
+        M = _add(A.c, _mul(A.a, s))
+        return [only(_meet(PlaneSurface(_plane(_unit(n), M)), A, tol)) for n in (_sub(A.a, B.a), _add(A.a, B.a))]
+    end
     O, P = A.r >= B.r ? (A, B) : (B, A)
     function mk(σ, θm, Δ)
         C = Quartic3(O.c, O.a, O.r, P.c, P.a, P.e1, P.r, σ, θm, Δ, 0.0, 0.0, nothing, 1, _ID3, (0.0, 0.0, 0.0))

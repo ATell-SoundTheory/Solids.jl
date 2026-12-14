@@ -89,8 +89,8 @@ quarter = revolve(profile, π / 2)          # partial revolutions get planar cap
 - Meets are lines, circles, ellipses (planes and cylinders) and quartics (crossing
   cylinders). A plane at an oblique angle to a cone (conics), a plane parallel to the axis
   of a cone or torus that misses the axis (hyperbolas, spiric curves), cones and tori with
-  surfaces about another axis, spheres off an axis, and cylinders whose curves are
-  singular (touching, or equal radii with meeting axes) throw an `ArgumentError` for now.
+  surfaces about another axis, spheres off an axis, and touching cylinders throw an
+  `ArgumentError` for now. (Equal radii with meeting axes give two crossing ellipses.)
 - Cylinders crossing at small angles (a few degrees) meet in long, shallow curves, where
   volumes are accurate to about `1e-7` rather than `1e-12`.
 - `revolve` takes arcs that reach the axis only if they are centered on it (no horn or
@@ -123,6 +123,8 @@ ovals, parametrized by arc length along a smooth (Fourier) reference curve, so t
 stay well-conditioned through their turning points. Booleans of random cylinders at any
 angle satisfy inclusion–exclusion to `1e-12` (`1e-7` for nearly parallel axes) in stress
 runs of 2700 booleans, and cross-drilled holes agree with exact integrals to `1e-11`.
+Cylinders of equal radii with meeting axes meet in two ellipses, as
+`(x·a)² = (x·b)²`: the Steinmetz solid comes out at `16r³/3`.
 OpenCASCADE approximates these curves by splines: it agrees to `1e-5`, which is also how
 far its own results violate inclusion–exclusion.
 

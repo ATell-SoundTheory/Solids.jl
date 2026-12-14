@@ -431,7 +431,9 @@ end
     m = mirror(translate(setdiff(big, bar(0.5; off = 1.0)), 1, 2, 3), P3.Plane(1, 1, 0, -2))
     @test isvalid(m) && volume(m) ≈ volume(setdiff(big, bar(0.5; off = 1.0)))
     @test isvalid(setdiff(m, box((-10, -10, -10), (10, 10, 3))))
-    @test_throws ArgumentError setdiff(big, bar(2.0))                  # equal radii, meeting axes
+    # equal radii, meeting axes: two ellipses crossing at singular points (Steinmetz)
+    @test volume(big ∩ bar(2.0)) ≈ 128 / 3 && isvalid(big ∪ bar(2.0)) && volume(setdiff(big, bar(2.0))) ≈ 24π - 128 / 3
+    @test_throws ArgumentError setdiff(big, bar(0.5; off = 1.5))        # touching
     # random pairs at any angle: inclusion–exclusion
     g = LCG(0xc7c7)
     for _ in 1:12
