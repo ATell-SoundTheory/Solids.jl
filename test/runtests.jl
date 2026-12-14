@@ -579,6 +579,13 @@ end
         @test isvalid(f) && tangent(f)
     end
     @test volume(fillet(knob, "rev:1|rev:2", 1)) ≈ volume(knob) - 2π * (15 - k) * spandrel(1, π / 2)
+    # a tangent chain: straight edges running on into rounded corners, all the way round;
+    # the section times the path, the corners by Pappus
+    rr = fillet(box((0, 0, 0), (80, 50, 15)), ["+x|+y", "+y|-x", "-x|-y", "+x|-y"], 6)
+    top = filter(n -> occursin("+z", n), edgenames(rr))
+    path(c) = 2(80 - 12) + 2(50 - 12) + 2π * (6 - c)
+    @test volume(chamfer(rr, top, 1)) ≈ volume(rr) - 0.5 * path(1 / 3)
+    @test volume(fillet(rr, top, 1)) ≈ volume(rr) - spandrel(1, π / 2) * path(k)
     # in a model: the fillet modifies the body, keeping the other faces' names
     feature!(m, "Round", (p, m) -> fillet(body(m), "Hole:side|Plate:+z", 0.5); op = :modify)
     @test isempty(m.errors) && "Round:fillet" in facenames(body(m)) && "Hole:side" in facenames(body(m))

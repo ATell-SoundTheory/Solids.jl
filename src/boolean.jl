@@ -50,6 +50,14 @@ function _FaceData(s::Solid, f::Face)
     end
     _FaceData(f.surface, l2, ntuple(k -> minimum(p -> p[k], pts) - m, 3), ntuple(k -> maximum(p -> p[k], pts) + m, 3), ur)
 end
+# whether the boxes of two faces' edges only meet in a thin slab (both faces wide across it)
+function _abut(A::Solid, fa::Face, B::Solid, fb::Face, tol)
+    box(s, f) = (pts = [p for l in f.loops for e in l for p in _samples(s, e, 64)]; (ntuple(k -> minimum(p -> p[k], pts), 3), ntuple(k -> maximum(p -> p[k], pts), 3)))
+    (alo, ahi), (blo, bhi) = box(A, fa), box(B, fb)
+    any(1:3) do k
+        min(ahi[k], bhi[k]) - max(alo[k], blo[k]) <= 100tol && ahi[k] - alo[k] > 1e4tol && bhi[k] - blo[k] > 1e4tol
+    end
+end
 _overlap(a::_FaceData, b::_FaceData, tol) = all(k -> a.lo[k] <= b.hi[k] + tol && b.lo[k] <= a.hi[k] + tol, 1:3)
 # the box of one face lies strictly on one side of the other's plane
 function _apart(a::_FaceData, b::_FaceData, tol)
@@ -400,14 +408,18 @@ function _boolean(A::Solid, B::Solid, op::Symbol)
             _meet(fa.surface, fb.surface, tol)
         catch e
             e isa _Unsupported || rethrow()
-            # no closed form: trace the curves within the boxes of both faces
-            m = 1e-3 * _extent([A.vertices; B.vertices])
-            lo = ntuple(k -> max(FA[i].lo[k], FB[j].lo[k]) - m, 3)
-            hi = ntuple(k -> min(FA[i].hi[k], FB[j].hi[k]) + m, 3)
-            try
-                _tracedmeet(fa.surface, fb.surface, lo, hi, tol)
-            catch e2
-                e2 isa _Unsupported ? throw(ArgumentError(e2.msg)) : rethrow()
+            # faces that only abut (their edges' boxes meet in a thin slab, as tools along a
+            # tangent chain of edges do) can only meet on their boundaries: nothing to trace
+            _abut(A, fa, B, fb, tol) ? [] : begin
+                # no closed form: trace the curves within the boxes of both faces
+                m = 1e-3 * _extent([A.vertices; B.vertices])
+                lo = ntuple(k -> max(FA[i].lo[k], FB[j].lo[k]) - m, 3)
+                hi = ntuple(k -> min(FA[i].hi[k], FB[j].hi[k]) + m, 3)
+                try
+                    _tracedmeet(fa.surface, fb.surface, lo, hi, tol)
+                catch e2
+                    e2 isa _Unsupported ? throw(ArgumentError(e2.msg)) : rethrow()
+                end
             end
         end
         if curves === :coincident    # each face is split by the boundary of the other

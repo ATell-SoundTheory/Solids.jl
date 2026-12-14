@@ -27,9 +27,18 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol)
         isempty(found) && throw(ArgumentError("there is no edge named $n"))
         append!(es, found)
     end
+    # where an edge runs on tangentially into another (a straight edge into a rounded
+    # corner), the tools must meet end to end: their sections agree there, and an overrun
+    # would meet the neighbor's tool or face tangentially
+    tight = Set{Int}()
+    all_es = _edgelist(s)
+    for e in es, v in (e.a, e.b)
+        e.a == e.b && continue
+        any(x -> x != e && x != reverse(e) && v in (x.a, x.b) && _tangentat(s, e, v, x), all_es) && push!(tight, v)
+    end
     cut, add = Solid[], Solid[]
     for e in es
-        tool, convex = _blendtool(s, e, r, kind)
+        tool, convex = _blendtool(s, e, r, kind; tight)
         # the new faces are named "fillet" or "chamfer"; the tool's others meet faces of s
         push!(convex ? cut : add, _rename(tool, Dict(n => string(kind) for n in facenames(tool))))
     end
@@ -75,7 +84,20 @@ function _section(E, u1, u2, r, kind)
 end
 _unit2(v) = (n = hypot(v[1], v[2]); (v[1] / n, v[2] / n))
 
-function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol)
+# whether edges e and x meet tangentially at their common vertex v
+function _edgetangent(s::Solid, e::Coedge, v::Int)
+    e.k == 0 && return _unit(_sub(s.vertices[e.b], s.vertices[e.a]))
+    C = _circle(s, e)
+    C isa Circle3 || return nothing
+    _unit(_cross(C.n, _sub(s.vertices[v], C.c)))
+end
+function _tangentat(s::Solid, e::Coedge, v::Int, x::Coedge)
+    d1, d2 = _edgetangent(s, e, v), _edgetangent(s, x, v)
+    (d1 === nothing || d2 === nothing) && return false
+    _norm(_cross(d1, d2)) < 1e-6
+end
+
+function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol; tight = Set{Int}())
     f1, f2, e = _edgefaces(s, e)
     if e.k == 0
         f1.surface isa PlaneSurface && f2.surface isa PlaneSurface ||
@@ -90,9 +112,10 @@ function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol)
         s2 = _section((0.0, 0.0), (1.0, 0.0), (_dot(u2, u1), _dot(u2, y)), r, kind)
         # an outside edge's cutter reaches a little past the ends, to cut cleanly
         m = convex ? 0.01 * L + 10 * _tol(s) : 0.0
-        start = _dot(z, t) > 0 ? a : b
-        o = _sub(start, _mul(z, m))
-        return extrude(s2, L + 2m; at = _framemotor(o, u1, y)), convex
+        sv, ev = _dot(z, t) > 0 ? (e.a, e.b) : (e.b, e.a)
+        m0, m1 = sv in tight ? 0.0 : m, ev in tight ? 0.0 : m
+        o = _sub(s.vertices[sv], _mul(z, m0))
+        return extrude(s2, L + m0 + m1; at = _framemotor(o, u1, y)), convex
     end
     C = _circle(s, e)
     C isa Circle3 && C.r2 == C.r || throw(ArgumentError("only straight and circular edges can be rounded"))
@@ -118,11 +141,13 @@ function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol)
     # counterclockwise (an outside edge's cutter a little more at both ends, to cut cleanly)
     φ = _sweep(s, e)
     if φ < 2π
-        rad0 = _dot(t, _cross(ax, rad)) > 0 ? rad : _unit(_sub(s.vertices[e.b], C.c))
+        sv, ev = _dot(t, _cross(ax, rad)) > 0 ? (e.a, e.b) : (e.b, e.a)
+        rad0 = _unit(_sub(s.vertices[sv], C.c))
         δ = convex ? 0.01φ + 10 * _tol(s) / R : 0.0
-        if φ + 2δ < 2π
-            rad0 = _sub(_mul(rad0, cos(δ)), _mul(_cross(ax, rad0), sin(δ)))
-            return revolve(s2, φ + 2δ; at = _framemotor(C.c, rad0, _cross(ax, rad0))), convex
+        δ0, δ1 = sv in tight ? 0.0 : δ, ev in tight ? 0.0 : δ
+        if φ + δ0 + δ1 < 2π
+            rad0 = _sub(_mul(rad0, cos(δ0)), _mul(_cross(ax, rad0), sin(δ0)))
+            return revolve(s2, φ + δ0 + δ1; at = _framemotor(C.c, rad0, _cross(ax, rad0))), convex
         end
     end
     return revolve(s2, 2π; at = _framemotor(C.c, rad, _cross(ax, rad))), convex

@@ -194,7 +194,9 @@ function _tracecurves(S1, S2, lo::V3, hi::V3, tol)
     for i in 0:n, j in 0:n, k in 0:n
         x = _add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3])))
         y = _ontoboth(S1, S2, x, 1e-12 * diag)
-        y !== nothing && inbox(y, 0.01diag) && push!(seeds, y)
+        # (where the surfaces are tangent they touch without crossing, as fillets and
+        # chamfers do along a tangent chain: no curve divides the faces there)
+        y !== nothing && inbox(y, 0.01diag) && _norm(_cross(_normal_at(S1, y), _normal_at(S2, y))) >= 1e-4 && push!(seeds, y)
     end
     comps = Tuple{Vector{V3},Bool}[]
     h0 = diag / 300
