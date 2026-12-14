@@ -698,6 +698,18 @@ end
     e = [Sketch2D.segment!(sk, p[i], p[mod1(i + 1, 4)]) for i in 1:4]
     Sketch2D.fillet!(sk, e[2], e[3]; radius = 1)
     @test volume(revolve(sk)) ≈ volume(r) && volume(revolve(sk, π)) ≈ volume(r) / 2
+    # about other axes of the profile plane: the profile stays where it is
+    rect = [segment2d((2, 0), (4, 0)), segment2d((4, 0), (4, 3)), segment2d((4, 3), (2, 3)), segment2d((2, 3), (2, 0))]
+    a = revolve(rect; axis = ((0, 0), (0, 1)))
+    @test volume(a) ≈ 36π && all(isapprox.(boundingbox(a)[1], (-4, -4, 0); atol = 1e-9))
+    b = revolve(rect; axis = ((0, 0), (1, 0)))                       # the profile on the left: reversed
+    @test isvalid(b) && volume(b) ≈ 18π && all(isapprox.(boundingbox(b)[1], (2, -3, -3); atol = 1e-9))
+    c = revolve(rect; axis = ((1, 5), (0, -2)))
+    @test volume(c) ≈ 24π && all(isapprox.(boundingbox(c)[2], (4, 3, 3); atol = 1e-9))
+    h = revolve(rect, π / 2; axis = ((0, 0), (1, 0)))
+    @test volume(h) ≈ 4.5π && boundingbox(h)[1][2] > -1e-9      # a quarter turn, to +y
+    @test_throws ArgumentError revolve(rect; axis = ((3, 0), (0, 1)))   # through the profile
+    @test volume(revolve(sk; axis = ((0, -1), (1, 0)))) > 0
 end
 
 @testset "against OpenCASCADE" begin

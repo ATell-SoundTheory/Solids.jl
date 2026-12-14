@@ -66,8 +66,25 @@ _meridians(A::TorusSurface, w::V3) = [_Circ(Circle3(_add(A.c, _mul(e, A.R)), _cr
 
 # --- revolve ----------------------------------------------------------------------------------
 
+# The profile moved so that the line `axis` becomes its y axis (the profile on the side of
+# positive x), and the motor that puts the result back into the profile's frame.
+function _toaxis(outer, holes, axis)
+    p = (Float64(axis[1][1]), Float64(axis[1][2]))
+    d = (Float64(axis[2][1]), Float64(axis[2][2]))
+    n = hypot(d...)
+    n > 0 || throw(ArgumentError("the axis has no direction"))
+    u = d ./ n
+    xs = [_dot(_sub(q, p), (u[2], -u[1])) for l in [[outer]; holes] for q in l for q in (q.a, q.b)]
+    maximum(xs) <= -minimum(xs) && (u = (-u[1], -u[2]))      # the profile is on the other side
+    ex = (u[2], -u[1])
+    tr(q::V2) = (w = _sub(q, p); (_dot(w, ex), _dot(w, u)))
+    mv(q::Piece) = _isgen(q) ? throw(ArgumentError("only segments and arcs can be revolved about an axis")) :
+                   _isarc(q) ? Piece(tr(q.a), tr(q.b), tr(q.c), q.r, q.φ) : _seg(tr(q.a), tr(q.b))
+    [mv(q) for q in outer], [[mv(q) for q in h] for h in holes], _framemotor((p[1], 0.0, p[2]), (ex[1], 0.0, ex[2]), (0.0, 1.0, 0.0))
+end
+
 """
-    revolve(outer, angle = 2π; holes = [], at = nothing) -> Solid
+    revolve(outer, angle = 2π; holes = [], at = nothing, axis = nothing) -> Solid
 
 Revolve a closed profile of segments and arcs (see [`segment2d`](@ref), [`arc2d`](@ref)) with
 optional holes about the profile's `y` axis by `angle`. The profile lies in `x ≥ 0`: `x` is
@@ -75,11 +92,19 @@ the distance from the axis, which becomes the `z` axis, and the profile plane at
 is the `xz` plane (the revolution turns counterclockwise about `+z`). The result is placed
 by the PGA3D motor `at`.
 
+`axis = (point, direction)` revolves about another line of the profile plane instead,
+turning counterclockwise about `direction` (reversed if the profile lies on its left).
+The result stays in the profile's frame.
+
 Segments give planes at right angles to the axis, cylinders and cones; arcs centered on
 the axis give spheres, other arcs tori. Arcs may touch the axis only if they are centered
 on it.
 """
-function revolve(outer::AbstractVector{Piece}, angle::Real = 2π; holes = Vector{Piece}[], at::Union{Nothing,PGA.Motor} = nothing, tags = nothing)
+function revolve(outer::AbstractVector{Piece}, angle::Real = 2π; holes = Vector{Piece}[], at::Union{Nothing,PGA.Motor} = nothing, tags = nothing, axis = nothing)
+    if axis !== nothing
+        outer, holes, A = _toaxis(outer, holes, axis)
+        at = at === nothing ? A : at * A
+    end
     Θ = Float64(angle)
     0 < Θ <= 2π + 1e-12 || throw(ArgumentError("the angle must be in (0, 2π]"))
     full = Θ >= 2π - 1e-9
