@@ -10,8 +10,9 @@
 Round (with radius `r`) or bevel (cutting `d` back along both faces) the edges named
 `edge` (see [`edgename`](@ref), e.g. `"Base:+x|Base:+z"`), or the edges given as a vector
 of names. Outside edges are cut back, inside edges filled. Supported are straight edges
-between two planar faces and circular edges between a planar face and a cylinder about
-the circle's axis (the rims of holes and bosses). Where rounded edges meet, the corner is
+between two planar faces, and circular edges (or arcs) between surfaces of revolution about
+the circle's axis: planes square to it, cylinders, cones, spheres and tori (the rims of
+holes and bosses, and the edges of turned parts). Where rounded edges meet, the corner is
 the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
@@ -95,13 +96,6 @@ function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol)
     end
     C = _circle(s, e)
     C isa Circle3 && C.r2 == C.r || throw(ArgumentError("only straight and circular edges can be rounded"))
-    S1, S2 = f1.surface, f2.surface
-    (S1 isa PlaneSurface && S2 isa CylinderSurface) || (S2 isa PlaneSurface && S1 isa CylinderSurface) ||
-        throw(ArgumentError("only circular edges between a flat face and a cylinder can be rounded"))
-    cyl = S1 isa CylinderSurface ? S1 : S2
-    abs(abs(_dot(cyl.a, C.n)) - 1) < 1e-9 && _norm(_cross(_sub(C.c, cyl.c), cyl.a)) < 1e3 * _tol(s) ||
-        throw(ArgumentError("the circle is not about the cylinder's axis"))
-    e.a == e.b || throw(ArgumentError("only full circular edges can be rounded"))
     pts = _samples(s, e, 64)
     p, q = pts[1], pts[2]
     ax = C.n
@@ -109,11 +103,121 @@ function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol)
     t = _cross(ax, rad)                  # the tangent, the way the coedge runs
     _dot(t, _sub(q, p)) < 0 && (t = _mul(t, -1.0))
     u1, u2, convex = _wedge(f1, f2, p, t)
-    # the section in the half plane through p: x radial, y along the axis
-    R, h = _norm(_sub(p, C.c)), 0.0
-    to2(u) = _unit2((_dot(u, rad), _dot(u, ax)))
-    s2 = _section((R, h), to2(u1), to2(u2), r, kind)
-    any(pc -> pc.a[1] < -1e-12 || pc.b[1] < -1e-12, s2) && throw(ArgumentError("the size is too large for the circle"))
-    # revolve turns about its z axis, with the section's y along it
+    # the section in the half plane through p: x radial, y along the axis; both faces must
+    # be surfaces of revolution about the circle's axis, whose meridians are lines or circles
+    to2(v) = (_dot(v, rad), _dot(v, ax))
+    tol = 1e3 * _tol(s)
+    m1 = _meridian2(f1.surface, C, ax, to2, tol)
+    m2 = _meridian2(f2.surface, C, ax, to2, tol)
+    E = (_norm(_sub(p, C.c)), 0.0)
+    R = E[1]
+    n1, n2 = _unit2(to2(_normal_at(f1.surface, p))), _unit2(to2(_normal_at(f2.surface, p)))
+    s2 = _revsection(E, m1, m2, _unit2(to2(u1)), _unit2(to2(u2)), n1, n2, convex, r, kind)
+    # revolve turns counterclockwise about its z axis (here ax) from its x axis, with the
+    # section's y along z: a full circle, or the arc's angle from the end where it starts
+    # counterclockwise (an outside edge's cutter a little more at both ends, to cut cleanly)
+    φ = _sweep(s, e)
+    if φ < 2π
+        rad0 = _dot(t, _cross(ax, rad)) > 0 ? rad : _unit(_sub(s.vertices[e.b], C.c))
+        δ = convex ? 0.01φ + 10 * _tol(s) / R : 0.0
+        if φ + 2δ < 2π
+            rad0 = _sub(_mul(rad0, cos(δ)), _mul(_cross(ax, rad0), sin(δ)))
+            return revolve(s2, φ + 2δ; at = _framemotor(C.c, rad0, _cross(ax, rad0))), convex
+        end
+    end
     return revolve(s2, 2π; at = _framemotor(C.c, rad, _cross(ax, rad))), convex
+end
+
+# the meridian of a surface of revolution about the axis of circle C, in the half plane
+# (x radial, y along ax, from C.c): (:line, nothing) for planes square to the axis,
+# cylinders and cones (the line is the face's direction at the edge), or (:circle, (Q, ρ))
+# for spheres and tori
+function _meridian2(S::Surface, C::Circle3, ax::V3, to2, tol)
+    onaxis(c) = _norm(_cross(_sub(c, C.c), ax)) <= tol
+    if S isa PlaneSurface
+        abs(abs(_dot(_normal(S.plane), ax)) - 1) < 1e-9 && return (:line, nothing)
+    elseif S isa CylinderSurface || S isa ConeSurface
+        abs(abs(_dot(S.a, ax)) - 1) < 1e-9 && onaxis(S.c) && return (:line, nothing)
+    elseif S isa SphereSurface
+        onaxis(S.c) && return (:circle, ((0.0, to2(_sub(S.c, C.c))[2]), S.r))
+    elseif S isa TorusSurface
+        abs(abs(_dot(S.a, ax)) - 1) < 1e-9 && onaxis(S.c) && return (:circle, ((S.R, to2(_sub(S.c, C.c))[2]), S.r))
+    end
+    throw(ArgumentError("only circular edges between surfaces about the circle's axis (planes, cylinders, cones, spheres, tori) can be rounded"))
+end
+
+# the section of the tool for a circular edge: from the corner E along the first face's
+# meridian to where the fillet (or chamfer) starts, across, and back along the second face's
+_unitdir2(a, b) = _unit2((b[1] - a[1], b[2] - a[2]))
+_short(θa, θb) = mod(θb - θa + π, 2π) - π
+function _along(E, m, u, d)                       # the point at distance d from E into the face
+    m[1] == :line && return (E[1] + d * u[1], E[2] + d * u[2])
+    Q, ρ = m[2]
+    θ = atan(E[2] - Q[2], E[1] - Q[1])
+    w = (-(E[2] - Q[2]), E[1] - Q[1])             # counterclockwise about Q
+    dθ = 2asin(min(1.0, d / (2ρ))) * (w[1] * u[1] + w[2] * u[2] > 0 ? 1 : -1)
+    (Q[1] + ρ * cos(θ + dθ), Q[2] + ρ * sin(θ + dθ))
+end
+function _foot(E, m, u, c)                         # the nearest point of the meridian to c
+    m[1] == :line && (k = (c[1] - E[1]) * u[1] + (c[2] - E[2]) * u[2]; return (E[1] + k * u[1], E[2] + k * u[2]))
+    Q, ρ = m[2]
+    v = _unitdir2(Q, c)
+    (Q[1] + ρ * v[1], Q[2] + ρ * v[2])
+end
+function _piece2(E, m, a, b)                       # the meridian between two of its points
+    m[1] == :line && return segment2d(a, b)
+    Q, ρ = m[2]
+    θa, θb = atan(a[2] - Q[2], a[1] - Q[1]), atan(b[2] - Q[2], b[1] - Q[1])
+    arc2d(Q, ρ, θa, _short(θa, θb))
+end
+# the fillet circle's center: at distance r from both meridians, on the material side of
+# both faces for an outside edge (σ = -1) or outside both for an inside edge (σ = +1)
+function _offset(E, m, u, n, σr)
+    m[1] == :line && return (:line, ((E[1] + σr * n[1], E[2] + σr * n[2]), u))
+    Q, ρ = m[2]
+    away = (E[1] - Q[1]) * n[1] + (E[2] - Q[2]) * n[2] > 0
+    (:circle, (Q, away ? ρ + σr : ρ - σr))
+end
+function _meets2(A, B)
+    if A[1] == :line && B[1] == :line
+        (p, u), (q, v) = A[2], B[2]
+        d = u[1] * v[2] - u[2] * v[1]
+        abs(d) < 1e-12 && return NTuple{2,Float64}[]
+        k = ((q[1] - p[1]) * v[2] - (q[2] - p[2]) * v[1]) / d
+        return [(p[1] + k * u[1], p[2] + k * u[2])]
+    elseif A[1] == :circle && B[1] == :line
+        return _meets2(B, A)
+    elseif A[1] == :line
+        (p, u), (Q, ρ) = A[2], B[2]
+        w = (p[1] - Q[1], p[2] - Q[2])
+        b = w[1] * u[1] + w[2] * u[2]
+        disc = b^2 - (w[1]^2 + w[2]^2 - ρ^2)
+        disc < 0 && return NTuple{2,Float64}[]
+        return [(p[1] + k * u[1], p[2] + k * u[2]) for k in (-b - sqrt(disc), -b + sqrt(disc))]
+    end
+    (P, ρ1), (Q, ρ2) = A[2], B[2]
+    D = hypot(Q[1] - P[1], Q[2] - P[2])
+    (D < 1e-12 || D > ρ1 + ρ2 || D < abs(ρ1 - ρ2)) && return NTuple{2,Float64}[]
+    l = (D^2 + ρ1^2 - ρ2^2) / (2D)
+    h = sqrt(max(ρ1^2 - l^2, 0.0))
+    e = ((Q[1] - P[1]) / D, (Q[2] - P[2]) / D)
+    M = (P[1] + l * e[1], P[2] + l * e[2])
+    [(M[1] - h * e[2], M[2] + h * e[1]), (M[1] + h * e[2], M[2] - h * e[1])]
+end
+function _revsection(E, m1, m2, u1, u2, n1, n2, convex, r, kind)
+    φ = acos(clamp(u1[1] * u2[1] + u1[2] * u2[2], -1.0, 1.0))
+    (φ < 1e-6 || φ > π - 1e-6) && throw(ArgumentError("the faces at the edge are tangent"))
+    if kind == :chamfer
+        T1, T2 = _along(E, m1, u1, r), _along(E, m2, u2, r)
+        return [_piece2(E, m1, E, T1), segment2d(T1, T2), _piece2(E, m2, T2, E)]
+    end
+    σr = convex ? -r : r
+    bis = _unit2((u1[1] + u2[1], u1[2] + u2[2]))
+    guess = (E[1] + bis[1] * r / sin(φ / 2), E[2] + bis[2] * r / sin(φ / 2))
+    cs = _meets2(_offset(E, m1, u1, n1, σr), _offset(E, m2, u2, n2, σr))
+    isempty(cs) && throw(ArgumentError("the size is too large for the faces at the edge"))
+    c = argmin(x -> hypot(x[1] - guess[1], x[2] - guess[2]), cs)
+    T1, T2 = _foot(E, m1, u1, c), _foot(E, m2, u2, c)
+    θ1, θ2 = atan(T1[2] - c[2], T1[1] - c[1]), atan(T2[2] - c[2], T2[1] - c[1])
+    [_piece2(E, m1, E, T1), arc2d(c, r, θ1, _short(θ1, θ2)), _piece2(E, m2, T2, E)]
 end

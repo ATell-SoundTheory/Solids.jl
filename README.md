@@ -94,8 +94,9 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   classified as inside, outside or on the other solid. Coplanar neighbors are merged.
 - **Fillets and chamfers**: `fillet(s, edge, r)` and `chamfer(s, edge, d)` round or bevel
   edges by name (or a vector of names): straight edges between two planar faces at any
-  angle, and circular edges between a plane and a coaxial cylinder (the rims of holes and
-  bosses). Outside edges are cut back and inside edges filled, by booleans with a prism
+  angle, and circular edges or arcs between surfaces of revolution about the circle's axis
+  (planes, cylinders, cones, spheres, tori: the rims of holes and bosses, turned parts); the
+  fillet is the circle tangent to both faces' meridians. Outside edges are cut back and inside edges filled, by booleans with a prism
   along the edge or a revolved section; where fillets meet, the corner is their overlap.
 - **Models**: `Model`, `param!`, `feature!` (ops `:new`, `:join`, `:cut`, `:intersect`, and
   `:modify` for changes in place such as fillets),

@@ -559,6 +559,26 @@ end
     fh = fillet(P, ["Hole:side|Plate:+z", "Boss:side|Plate:+z"], 0.5)
     @test isvalid(fh) && volume(fh) ≈ volume(P) - 2π * (3 + 0.5k) * spandrel(0.5, π / 2) + 2π * (2 + 0.5k) * spandrel(0.5, π / 2)
     @test isvalid(fillet(P, ["Plate:+x|Plate:+y", "Plate:+x|Plate:+z", "Plate:+y|Plate:+z"], 1))
+    # arcs of circles, and circles between any coaxial surfaces of revolution: the fillets
+    # are tangent to both faces
+    half = setdiff(cylinder((0, 0, 0), 5, 10), box((-6, -6, -1), (6, 0, 11)))
+    @test volume(fillet(half, "side|top", 1)) ≈ volume(half) - π * (5 - k) * spandrel(1, π / 2)
+    function tangent(s)
+        d = Solids._directed(s)
+        all(Solids._edgelist(s)) do e
+            f1, f2 = s.faces[d[e]], s.faces[get(d, reverse(e), d[e])]
+            (f1.name == "fillet") ⊻ (f2.name == "fillet") || return true
+            all(p -> Solids._dot(Solids._normal_at(f1.surface, p), Solids._normal_at(f2.surface, p)) > 1 - 1e-9, Solids._samples(s, e, 16))
+        end
+    end
+    knob = revolve([segment2d((3, 0), (15, 0)), segment2d((15, 0), (15, 12)), arc2d((3, 3), 15, atan(9, 12), π / 2 - atan(9, 12)), segment2d((3, 18), (3, 0))])
+    for (s, e, r) in ((knob, "rev:2|rev:3", 1), (cone(5, 2, 6), "side|top", 0.5), (cone(5, 2, 6), "bottom|side", 0.5),
+                      (box((-10, -10, -2), (10, 10, 0)) ∪ sphere((0, 0, 3), 5), "+z|south", 1),
+                      (box((-12, -12, -2), (12, 12, 0)) ∪ torus(6, 2), "+z|outer", 0.5))
+        f = fillet(s, e, r)
+        @test isvalid(f) && tangent(f)
+    end
+    @test volume(fillet(knob, "rev:1|rev:2", 1)) ≈ volume(knob) - 2π * (15 - k) * spandrel(1, π / 2)
     # in a model: the fillet modifies the body, keeping the other faces' names
     feature!(m, "Round", (p, m) -> fillet(body(m), "Hole:side|Plate:+z", 0.5); op = :modify)
     @test isempty(m.errors) && "Round:fillet" in facenames(body(m)) && "Hole:side" in facenames(body(m))
