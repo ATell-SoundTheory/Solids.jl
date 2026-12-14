@@ -499,6 +499,28 @@ end
     end
 end
 
+@testset "CAD configurations" begin
+    B = box
+    # coplanar, flush and coincident faces, as in feature-based modelling
+    @test volume(B((0, 0, 0), (10, 10, 5)) ∪ B((5, 0, 0), (15, 10, 5))) ≈ 750
+    @test volume(B((0, 0, 0), (10, 10, 5)) ∪ B((2, 2, 5), (8, 8, 9))) ≈ 644
+    @test volume(setdiff(B((0, 0, 0), (10, 10, 5)), B((2, 2, 0), (8, 8, 5)))) ≈ 320
+    @test volume(setdiff(B((0, 0, 0), (10, 10, 5)), B((2, 2, 3), (8, 8, 5)))) ≈ 428
+    @test volume(B((0, 0, 0), (1, 1, 1)) ∪ B((1, 0, 0), (2, 1, 1))) ≈ 2
+    @test volume(B((0, 0, 0), (3, 3, 3)) ∪ B((0, 0, 0), (3, 3, 3))) ≈ 27
+    @test volume(setdiff(B((0, 0, 0), (10, 10, 5)), cylinder((5, 5, 0), 2, 5))) ≈ 500 - 20π
+    @test volume(setdiff(B((0, 0, 0), (10, 10, 5)), cylinder((0, 5, -1), 2, 7))) ≈ 500 - 10π
+    @test volume(cylinder((0, 0, 0), 3, 5) ∪ cylinder((0, 0, 5), 3, 5)) ≈ 90π
+    @test volume(B((0, 0, 0), (10, 10, 2)) ∪ cylinder((8, 5, 2), 2, 3)) ≈ 200 + 12π
+    @test volume(setdiff(B((0, 0, 0), (10, 10, 4)), sphere((5, 5, 4), 3))) ≈ 400 - 18π
+    h = cylinder((5, 5, -1), 2, 7)
+    @test volume(setdiff(setdiff(B((0, 0, 0), (10, 10, 5)), h), h)) ≈ 500 - 20π
+    # results that touch themselves along an edge, a line or at a point are refused
+    @test_throws ArgumentError B((0, 0, 0), (1, 1, 1)) ∪ B((1, 1, 0), (2, 2, 1))
+    @test_throws ArgumentError setdiff(B((0, 0, 0), (10, 10, 5)), cylinder((2, 5, -1), 2, 7))
+    @test_throws ArgumentError B((0, 0, 0), (10, 10, 2)) ∪ sphere((5, 5, 5), 3)
+end
+
 @testset "fillets and chamfers" begin
     spandrel(r, φ) = r^2 * (cot(φ / 2) - (π - φ) / 2)       # between a corner of angle φ and the fillet
     k = (10 - 3π) / (3 * (4 - π))                            # its centroid from a right corner, per radius
