@@ -330,6 +330,10 @@ end
     Sketch2D.fillet!(sk, e[1], e[2]; radius = 5)
     Sketch2D.circle!(sk, (10, 10), 3)
     part = extrude(sk, 4)
+    # faces are named after the sketch entities (stable across edits of the sketch)
+    @test "side:$(e[1].n)" in facenames(part) && "top" in facenames(part)
+    @test "bottom|side:$(e[1].n)" in edgenames(part) && length(edges(part, "bottom|side:$(e[1].n)")) == 1
+    @test length(edgenames(part)) == nedges(part)
     @test isvalid(part) && genus(part) == 1 && volume(part) ≈ 4 * (800 - (25 - 25π / 4) - 9π)
     r = only(Sketch2D.regions(sk))
     @test volume(extrude(r, 4; at = P3.translation(0, 0, 10))) ≈ volume(part)

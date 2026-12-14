@@ -99,6 +99,25 @@ booleans and motions. A face split by a boolean leaves several faces with its na
 facename(f::Face) = f.name
 facenames(s::Solid) = unique!([f.name for f in s.faces])
 faces(s::Solid, name::AbstractString) = [f for f in s.faces if f.name == name]
+"""
+    edgename(s, e::Coedge) -> String
+    edgenames(s) -> Vector{String}
+    edges(s, name) -> Vector{Coedge}
+
+Edges are named after the two faces they separate, sorted and joined by `|`
+(`"Base:+z|Hole:side"`); `edges` returns one coedge per edge.
+"""
+function edgename(s::Solid, e::Coedge)
+    d = _directed(s)
+    join(sort([s.faces[d[e]].name, s.faces[get(d, reverse(e), d[e])].name]), "|")
+end
+_edgelist(s::Solid) = unique!([(e.a, e.b, e.k) <= (e.b, e.a, -e.k) ? e : reverse(e) for f in s.faces for l in f.loops for e in l])
+function edgenames(s::Solid)
+    d = _directed(s)
+    sort!(unique!([join(sort([s.faces[d[e]].name, s.faces[get(d, reverse(e), d[e])].name]), "|") for e in _edgelist(s)]))
+end
+edges(s::Solid, name::AbstractString) = [e for e in _edgelist(s) if edgename(s, e) == name]
+
 # the solid with face names mapped (names not in the map are kept)
 _rename(s::Solid, m::AbstractDict) = Solid(s.vertices, s.circles, [Face(f.surface, f.loops, get(m, f.name, f.name)) for f in s.faces])
 _prefixed(s::Solid, p::AbstractString) = Solid(s.vertices, s.circles, [Face(f.surface, f.loops, isempty(f.name) ? p : "$p:$(f.name)") for f in s.faces])

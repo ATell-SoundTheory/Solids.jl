@@ -98,7 +98,9 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   `±z`; `cylinder`/`cone`: `bottom`, `side`, `top`; `sphere`: `north`, `south`; `torus`:
   `outer`, `inner`; `extrude`: `bottom`, `top`, `side:k`, `holeJ:k`; `revolve`: `rev:k`,
   `start`, `end`) and prefixed by features; booleans and motions keep the names
-  (`facename`, `facenames`, `faces(s, name)`). `placement(s, name)` is a motor onto a
+  (`facename`, `facenames`, `faces(s, name)`); extrusions and revolutions of Sketch2D
+  sketches name side faces after the sketch entities (`side:12`), and edges are named
+  after the faces they separate (`edgename`, `edgenames`, `edges(s, name)`). `placement(s, name)` is a motor onto a
   planar face (origin at its centroid), to place sketches and features on faces.
 - **Motions**: `transform(s, M)` (or `M(s)`) for any PGA3D motor, `translate`, `rotate`,
   and `mirror` in a plane.
@@ -126,8 +128,7 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   tangency or at a point, or that leave material of zero thickness, are rejected with an
   `ArgumentError` (OpenCASCADE returns non-manifold bodies).
 - Tolerances are relative (`1e-9` of the model size); there are no exact predicates yet.
-- Persistent names are per face; edges are not named yet, and a face split by a boolean
-  leaves several faces with one name.
+- A face split by a boolean leaves several faces with one name.
 
 ## Testing
 

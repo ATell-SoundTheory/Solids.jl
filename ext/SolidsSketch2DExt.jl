@@ -15,12 +15,14 @@ function _regions(s::Sketch)
     rs
 end
 
-Solids.extrude(p::Profile, height::Real; kw...) = extrude(_pieces(p), height; kw...)
-Solids.extrude(r::Region, height::Real; kw...) = extrude(_pieces(r.outer), height; holes = [_pieces(h) for h in r.holes], kw...)
+# faces are named after the sketch entities they come from (side:12, rev:7)
+_tags(r::Region) = [[r.outer.tags]; [h.tags for h in r.holes]]
+Solids.extrude(p::Profile, height::Real; kw...) = extrude(_pieces(p), height; tags = [p.tags], kw...)
+Solids.extrude(r::Region, height::Real; kw...) = extrude(_pieces(r.outer), height; holes = [_pieces(h) for h in r.holes], tags = _tags(r), kw...)
 Solids.extrude(s::Sketch, height::Real; kw...) = reduce(∪, (extrude(r, height; kw...) for r in _regions(s)))
 
-Solids.revolve(p::Profile, angle::Real = 2π; kw...) = revolve(_pieces(p), angle; kw...)
-Solids.revolve(r::Region, angle::Real = 2π; kw...) = revolve(_pieces(r.outer), angle; holes = [_pieces(h) for h in r.holes], kw...)
+Solids.revolve(p::Profile, angle::Real = 2π; kw...) = revolve(_pieces(p), angle; tags = [p.tags], kw...)
+Solids.revolve(r::Region, angle::Real = 2π; kw...) = revolve(_pieces(r.outer), angle; holes = [_pieces(h) for h in r.holes], tags = _tags(r), kw...)
 Solids.revolve(s::Sketch, angle::Real = 2π; kw...) = reduce(∪, (revolve(r, angle; kw...) for r in _regions(s)))
 
 end

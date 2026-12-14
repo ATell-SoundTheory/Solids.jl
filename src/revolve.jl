@@ -79,28 +79,31 @@ Segments give planes at right angles to the axis, cylinders and cones; arcs cent
 the axis give spheres, other arcs tori. Arcs may touch the axis only if they are centered
 on it.
 """
-function revolve(outer::AbstractVector{Piece}, angle::Real = 2π; holes = Vector{Piece}[], at::Union{Nothing,PGA.Motor} = nothing)
+function revolve(outer::AbstractVector{Piece}, angle::Real = 2π; holes = Vector{Piece}[], at::Union{Nothing,PGA.Motor} = nothing, tags = nothing)
     Θ = Float64(angle)
     0 < Θ <= 2π + 1e-12 || throw(ArgumentError("the angle must be in (0, 2π]"))
     full = Θ >= 2π - 1e-9
     full && (Θ = 2π)
-    loops = [[_profileloop(collect(outer), true)]; [_profileloop(collect(l), false) for l in holes]]
+    loops, tgs = _profileloops(outer, holes, tags)
     scale = maximum(p -> max(maximum(abs, p.a), maximum(abs, p.b), _isarc(p) ? abs(p.c[1]) + p.r : 0.0), reduce(vcat, loops))
     tol = 1e-9 * scale
     snap(x::V2) = abs(x[1]) <= 1e3 * tol ? (0.0, x[2]) : x
-    loops = map(loops) do l
-        out = Piece[]
-        for p in l
+    split = map(zip(loops, tgs)) do (l, tl)
+        out, ot = Piece[], String[]
+        for (p, t) in zip(l, tl)
             p = _isarc(p) ? Piece(snap(p.a), snap(p.b), abs(p.c[1]) <= 1e3 * tol ? (0.0, p.c[2]) : p.c, p.r, p.φ) : _seg(snap(p.a), snap(p.b))
             if _isarc(p) && abs(p.φ) > π - 1e-9     # tori and spheres keep faces within half a turn
                 m = _mid(p)
                 append!(out, (Piece(p.a, m, p.c, p.r, p.φ / 2), Piece(m, p.b, p.c, p.r, p.φ / 2)))
+                append!(ot, (t, t))
             else
                 push!(out, p)
+                push!(ot, t)
             end
         end
-        out
+        out, ot
     end
+    loops, tgs = first.(split), last.(split)
     for l in loops, p in l
         xmin = min(p.a[1], p.b[1])
         _isarc(p) && _onpiece(p, (p.c[1] - p.r, p.c[2]), tol) && (xmin = p.c[1] - p.r)
@@ -126,7 +129,7 @@ function revolve(outer::AbstractVector{Piece}, angle::Real = 2π; holes = Vector
     on(x::V2) = x[1] <= mt
     faces = Face[]
     for (j, l) in enumerate(loops), (i, p) in enumerate(l)
-        nm = j == 1 ? "rev:$i" : "hole$(j-1):$i"
+        nm = _piecename("rev", j, i, tgs[j][i])
         S = _revsurface(p, Θ, full, mt)
         S === nothing && continue
         if full && S isa Union{PlaneSurface,SphereSurface}

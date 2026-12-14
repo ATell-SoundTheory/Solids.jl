@@ -84,17 +84,18 @@ circle2d(c, r::Real) = arc2d(c, r, 0.0, 2π)
 
 Extrude a closed profile of segments and arcs (see [`segment2d`](@ref), [`arc2d`](@ref),
 [`circle2d`](@ref); in either orientation) with optional holes along `+z` by `height`,
-placed by the PGA3D motor `at`. Straight pieces give planar side faces, arcs give
+placed by the PGA3D motor `at`. The faces are named `top`, `bottom` and `side:k` (or
+`side:tag`, with `tags` a vector of names for the pieces of the outer loop and each hole). Straight pieces give planar side faces, arcs give
 cylindrical ones: convex arcs become rounds, concave ones fillets.
 
 With Sketch2D.jl loaded, `extrude` also takes a `Sketch2D.Region` or a closed
 `Sketch2D.Profile` (in the sketch unit), or a whole sketch, whose regions are extruded
 together.
 """
-function extrude(outer::AbstractVector{Piece}, height::Real; holes = Vector{Piece}[], at::Union{Nothing,PGA.Motor} = nothing)
+function extrude(outer::AbstractVector{Piece}, height::Real; holes = Vector{Piece}[], at::Union{Nothing,PGA.Motor} = nothing, tags = nothing)
     height > 0 || throw(ArgumentError("height must be positive"))
     h = Float64(height)
-    loops = [[_profileloop(collect(outer), true)]; [_profileloop(collect(l), false) for l in holes]]
+    loops, tgs = _profileloops(outer, holes, tags)
     tol = _tol([p for l in loops for q in l for p in ((q.a..., 0.0), (q.b..., h))])
     ix = _PointIndex{V3}(1e3 * tol)
     circles = Circle3[]
@@ -105,7 +106,7 @@ function extrude(outer::AbstractVector{Piece}, height::Real; holes = Vector{Piec
     faces = Face[Face(PlaneSurface(_plane((0.0, 0.0, 1.0), (0.0, 0.0, h))), [ring(l, h) for l in loops], "top"),
                  Face(PlaneSurface(_plane((0.0, 0.0, -1.0), (0.0, 0.0, 0.0))), [reverse!(map(reverse, ring(l, 0.0))) for l in loops], "bottom")]
     for (j, l) in enumerate(loops), (i, p) in enumerate(l)
-        nm = j == 1 ? "side:$i" : "hole$(j-1):$i"
+        nm = _piecename("side", j, i, tgs[j][i])
         a, b, ta, tb = V(p.a, 0.0), V(p.b, 0.0), V(p.a, h), V(p.b, h)
         if _isarc(p)
             # material is on the left of every loop: counterclockwise arcs bound it from outside
@@ -121,6 +122,18 @@ function extrude(outer::AbstractVector{Piece}, height::Real; holes = Vector{Piec
 end
 
 # a closed loop of pieces, counterclockwise for the outer loop and clockwise for holes
+# the loops of a profile (outer counterclockwise, holes clockwise) and the tag of each piece
+function _profileloops(outer, holes, tags)
+    raw = [[collect(outer)]; [collect(l) for l in holes]]
+    tg = tags === nothing ? [fill("", length(l)) for l in raw] : [collect(String, t) for t in tags]
+    length(tg) == length(raw) && all(k -> length(tg[k]) == length(raw[k]), eachindex(raw)) ||
+        throw(ArgumentError("tags must match the pieces of the outer loop and the holes"))
+    loops = [_profileloop(l, j == 1) for (j, l) in enumerate(raw)]
+    loops, [loops[j] === raw[j] ? tg[j] : reverse(tg[j]) for j in eachindex(raw)]
+end
+# the name of the face made from piece i of loop j: from its tag, or numbered
+_piecename(prefix, j, i, tag) = !isempty(tag) ? "$prefix:$tag" : j == 1 ? "$prefix:$i" : "hole$(j-1):$i"
+
 function _profileloop(l::Vector{Piece}, outer::Bool)
     isempty(l) && throw(ArgumentError("empty profile"))
     scale = maximum(p -> max(maximum(abs, p.a), maximum(abs, p.b)), l) + 1
