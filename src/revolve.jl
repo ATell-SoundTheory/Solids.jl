@@ -125,7 +125,8 @@ function revolve(outer::AbstractVector{Piece}, angle::Real = 2π; holes = Vector
     end
     on(x::V2) = x[1] <= mt
     faces = Face[]
-    for l in loops, p in l
+    for (j, l) in enumerate(loops), (i, p) in enumerate(l)
+        nm = j == 1 ? "rev:$i" : "hole$(j-1):$i"
         S = _revsurface(p, Θ, full, mt)
         S === nothing && continue
         if full && S isa Union{PlaneSurface,SphereSurface}
@@ -133,7 +134,7 @@ function revolve(outer::AbstractVector{Piece}, angle::Real = 2π; holes = Vector
             on(p.a) || push!(ls, [Coedge(V(p.a, 0.0), V(p.a, 0.0), par(p.a))])
             on(p.b) || push!(ls, [Coedge(V(p.b, 0.0), V(p.b, 0.0), -par(p.b))])
             length(ls) == 2 && p.b[1] > p.a[1] && reverse!(ls)        # the outer circle first
-            push!(faces, Face(S, ls))
+            push!(faces, Face(S, ls, nm))
             continue
         end
         E = Coedge[]
@@ -141,12 +142,12 @@ function revolve(outer::AbstractVector{Piece}, angle::Real = 2π; holes = Vector
         push!(E, mer(p, Θ, true))
         on(p.b) || push!(E, Coedge(V(p.b, Θ), V(p.b, 0.0), -par(p.b)))
         push!(E, mer(p, 0.0, false))
-        push!(faces, Face(S, [E]))
+        push!(faces, Face(S, [E], nm))
     end
     if !full     # the profile at angle 0 and turned by Θ
-        push!(faces, Face(PlaneSurface(_plane((0.0, -1.0, 0.0), (0.0, 0.0, 0.0))), [[mer(p, 0.0, true) for p in l] for l in loops]))
+        push!(faces, Face(PlaneSurface(_plane((0.0, -1.0, 0.0), (0.0, 0.0, 0.0))), [[mer(p, 0.0, true) for p in l] for l in loops], "start"))
         push!(faces, Face(PlaneSurface(_plane((-sin(Θ), cos(Θ), 0.0), (0.0, 0.0, 0.0))),
-                          [reverse!([mer(p, Θ, false) for p in l]) for l in loops]))
+                          [reverse!([mer(p, Θ, false) for p in l]) for l in loops], "end"))
     end
     s = Solid(ix.pts, circles, faces)
     problems = check(s)
@@ -191,9 +192,12 @@ circle of radius `R` in the `xy` plane; placed by the PGA3D motor `at`.
 function cone(r1::Real, r2::Real, height::Real; at::Union{Nothing,PGA.Motor} = nothing)
     (r1 >= 0 && r2 >= 0 && r1 + r2 > 0 && height > 0) || throw(ArgumentError("radii must be nonnegative (not both zero) and the height positive"))
     pts = [(0.0, 0.0); (r1 > 0 ? [(Float64(r1), 0.0)] : []); (r2 > 0 ? [(Float64(r2), Float64(height))] : []); (0.0, Float64(height))]
-    revolve([segment2d(pts[i], pts[mod1(i + 1, length(pts))]) for i in eachindex(pts)]; at)
+    s = revolve([segment2d(pts[i], pts[mod1(i + 1, length(pts))]) for i in eachindex(pts)]; at)
+    # the profile runs out along the base, up the side and back along the top
+    names = [(r1 > 0 ? ["bottom"] : String[]); "side"; (r2 > 0 ? ["top"] : String[])]
+    _rename(s, Dict("rev:$i" => n for (i, n) in enumerate(names)))
 end
 function torus(R::Real, r::Real; at::Union{Nothing,PGA.Motor} = nothing)
     0 < r < R || throw(ArgumentError("the tube radius must be positive and less than R"))
-    revolve([circle2d((R, 0), r)]; at)
+    _rename(revolve([circle2d((R, 0), r)]; at), Dict("rev:1" => "outer", "rev:2" => "inner"))
 end

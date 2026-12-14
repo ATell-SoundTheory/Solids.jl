@@ -491,6 +491,44 @@ end
     end
 end
 
+@testset "models" begin
+    @test sort(facenames(box((0, 0, 0), (1, 2, 3)))) == ["+x", "+y", "+z", "-x", "-y", "-z"]
+    @test sort(facenames(cone(2, 1, 3))) == ["bottom", "side", "top"] && sort(facenames(torus(3, 1))) == ["inner", "outer"]
+    m = Model()
+    param!(m, :w, 40)
+    feature!(m, "Base", p -> box((0, 0, 0), (p.w, 20, 5)))
+    feature!(m, "Hole", p -> cylinder((p.w / 4, 10, -1), 3, 7); op = :cut)
+    # a boss on the top face, placed through its persistent name
+    feature!(m, "Boss", (p, m) -> transform(cylinder(4, 6), placement(body(m), "Base:+z")); op = :join)
+    b = body(m)
+    @test isempty(m.errors) && isvalid(b) && volume(b) ≈ 4000 - 45π + 96π
+    @test "Hole:side" in facenames(b) && "Boss:top" in facenames(b) && length(faces(b, "Base:+z")) == 1
+    # the top face keeps its name through the join (minus the boss's footprint)
+    @test area(Solid(b.vertices, b.circles, faces(b, "Base:+z"))) ≈ 800 - 9π - 16π
+    param!(m, :w, 60)
+    @test volume(body(m)) ≈ 6000 - 45π + 96π
+    # the boss stands on the centroid of the top face (a 60 × 20 rectangle less the hole)
+    x̄ = (1200 * 30 - 9π * 15) / (1200 - 9π)
+    @test all(isapprox.(Solids._move(placement(body(m), "Boss:top"), (0.0, 0.0, 0.0)), (x̄, 10, 11); atol = 1e-6))
+    suppress!(m, "Hole")
+    @test volume(body(m)) ≈ 6000 + 96π
+    suppress!(m, "Hole", false)
+    edit!(m, "Hole"; op = :join)
+    @test volume(body(m)) ≈ 6000 + 9π * 2 + 96π
+    feature!(m, "Bad", p -> box((0, 0, 0), (p.w, -1, 1)))         # fails: lo > hi
+    @test haskey(m.errors, "Bad") && length(bodies(m)) == 1
+    remove!(m, "Bad")
+    @test isempty(m.errors)
+    # placements follow faces of any orientation
+    s = rotate(box((1, 2, 3), (4, 6, 8)), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 1, 1)), 0.7)
+    for nm in ("+x", "-x", "+y", "-y", "+z", "-z")
+        M = placement(s, nm)
+        f = only(faces(s, nm))
+        z = Solids._sub(Solids._move(M, (0.0, 0.0, 1.0)), Solids._move(M, (0.0, 0.0, 0.0)))
+        @test all(isapprox.(z, Solids._normal(f.surface.plane); atol = 1e-12))
+    end
+end
+
 @testset "revolutions" begin
     frustum(r1, r2, h) = π * h * (r1^2 + r1 * r2 + r2^2) / 3
     k = cone(2, 1, 3)

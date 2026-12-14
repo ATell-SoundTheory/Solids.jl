@@ -280,8 +280,8 @@ function sphere(center, r::Real)
     c, r = _v3(center), Float64(r)
     z = (0.0, 0.0, 1.0)
     s = Solid([_add(c, (r, 0.0, 0.0))], [Circle3(c, z, r)],
-              [Face(SphereSurface(c, r, 1, _mul(z, -1)), [[Coedge(1, 1, 1)]]),    # north, seen from the south pole
-               Face(SphereSurface(c, r, 1, z), [[Coedge(1, 1, -1)]])])
+              [Face(SphereSurface(c, r, 1, _mul(z, -1)), [[Coedge(1, 1, 1)]], "north"),    # seen from the south pole
+               Face(SphereSurface(c, r, 1, z), [[Coedge(1, 1, -1)]], "south")])
     s
 end
 
@@ -331,7 +331,7 @@ function _repole(s::Solid, other::Solid, tol)
             sc = score(d)
             sc > bs && _locate(_proj(S, _add(S.c, _mul(d, S.r))), lps, tol) == :outside && ((best, bs) = (d, sc))
         end
-        best === S.d ? f : Face(SphereSurface(S.c, S.r, S.sense, best), f.loops)
+        best === S.d ? f : Face(SphereSurface(S.c, S.r, S.sense, best), f.loops, f.name)
     end
     Solid(s.vertices, s.circles, faces)
 end

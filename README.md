@@ -53,6 +53,21 @@ pulley = revolve(profile)
 quarter = revolve(profile, π / 2)          # partial revolutions get planar caps
 ```
 
+A `Model` keeps a parametric feature history. Features are functions of the parameters
+(and of the bodies built so far) that return solids, and are joined, cut or intersected
+into bodies; changing a parameter or a feature rebuilds the model. Faces carry persistent
+names (`"Base:+z"`, `"Hole:side"`), so later features can refer to them across rebuilds:
+
+```julia
+m = Model()
+param!(m, :w, 40)
+feature!(m, "Base", p -> box((0, 0, 0), (p.w, 20, 5)))
+feature!(m, "Hole", p -> cylinder((p.w / 4, 10, -1), 3, 7); op = :cut)
+feature!(m, "Boss", (p, m) -> transform(cylinder(4, 6), placement(body(m), "Base:+z")); op = :join)
+param!(m, :w, 60)              # rebuilds; the boss stays centered on the top face
+facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
+```
+
 ## What there is
 
 - **Solids** on planes, cylinders, cones, spheres and tori: `box`, `cylinder`, `cone`,
@@ -77,6 +92,14 @@ quarter = revolve(profile, π / 2)          # partial revolutions get planar cap
   2D domain (the plane, the unrolled surface of revolution, or the stereographic image of the sphere,
   projected from a pole chosen away from all the circles involved), and the pieces are
   classified as inside, outside or on the other solid. Coplanar neighbors are merged.
+- **Models**: `Model`, `param!`, `feature!` (ops `:new`, `:join`, `:cut`, `:intersect`),
+  `edit!`, `suppress!`, `remove!`, `rebuild!`, `body`, `bodies`; failing features are
+  skipped and reported in `m.errors`. Faces are named by primitives (`box`: `±x`, `±y`,
+  `±z`; `cylinder`/`cone`: `bottom`, `side`, `top`; `sphere`: `north`, `south`; `torus`:
+  `outer`, `inner`; `extrude`: `bottom`, `top`, `side:k`, `holeJ:k`; `revolve`: `rev:k`,
+  `start`, `end`) and prefixed by features; booleans and motions keep the names
+  (`facename`, `facenames`, `faces(s, name)`). `placement(s, name)` is a motor onto a
+  planar face (origin at its centroid), to place sketches and features on faces.
 - **Motions**: `transform(s, M)` (or `M(s)`) for any PGA3D motor, `translate`, `rotate`,
   and `mirror` in a plane.
 - **Queries**: exact `volume` and `area` (circular segments, Green's theorem on the
@@ -103,7 +126,8 @@ quarter = revolve(profile, π / 2)          # partial revolutions get planar cap
   tangency or at a point, or that leave material of zero thickness, are rejected with an
   `ArgumentError` (OpenCASCADE returns non-manifold bodies).
 - Tolerances are relative (`1e-9` of the model size); there are no exact predicates yet.
-- No feature history or persistent naming of faces yet.
+- Persistent names are per face; edges are not named yet, and a face split by a boolean
+  leaves several faces with one name.
 
 ## Testing
 

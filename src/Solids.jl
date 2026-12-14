@@ -19,6 +19,7 @@ export faces, nfaces, nvertices, nedges, plane, loops, points
 export volume, area, centroid, boundingbox, shells, nsolids, euler_characteristic, genus, check
 export transform, translate, rotate, mirror
 export triangulate, write_stl
+export facename, facenames, Model, Feature, param!, feature!, edit!, suppress!, remove!, rebuild!, body, bodies, placement
 
 include("geometry.jl")
 include("surfaces.jl")
@@ -33,5 +34,6 @@ include("sphere.jl")
 include("traced.jl")
 include("revolve.jl")
 include("mesh.jl")
+include("model.jl")
 
 end

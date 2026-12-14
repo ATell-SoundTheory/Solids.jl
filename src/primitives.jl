@@ -20,11 +20,13 @@ function prism(outer, height::Real; holes = Vector{NTuple{2,Float64}}[], at::Uni
     polys = Vector{Vector{V3}}[]
     push!(polys, [[reverse(b.(o))]; [reverse(b.(h)) for h in hs]])   # bottom, facing -z
     push!(polys, [[t.(o)]; [t.(h) for h in hs]])                     # top, facing +z
-    for l in (o, hs...), i in eachindex(l)
+    names = ["bottom", "top"]
+    for (j, l) in enumerate((o, hs...)), i in eachindex(l)
         p, q = l[i], l[mod1(i + 1, length(l))]
         push!(polys, [[b(p), b(q), t(q), t(p)]])
+        push!(names, j == 1 ? "side:$i" : "hole$(j-1):$i")
     end
-    s = Solid(polys)
+    s = Solid(polys; names)
     at === nothing ? s : transform(s, at)
 end
 
@@ -36,7 +38,8 @@ The axis-aligned box with opposite corners `lo = (x0, y0, z0)` and `hi = (x1, y1
 function box(lo, hi)
     (x0, y0, z0), (x1, y1, z1) = _v3(lo), _v3(hi)
     (x1 > x0 && y1 > y0 && z1 > z0) || throw(ArgumentError("the box needs hi > lo in every coordinate"))
-    prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], z1 - z0; at = PGA.translation(0, 0, z0))
+    s = prism([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], z1 - z0; at = PGA.translation(0, 0, z0))
+    _rename(s, Dict("bottom" => "-z", "top" => "+z", "side:1" => "-y", "side:2" => "+x", "side:3" => "+y", "side:4" => "-x"))
 end
 
 """
@@ -53,10 +56,10 @@ function cylinder(r::Real, height::Real; at::Union{Nothing,PGA.Motor} = nothing)
     vs = [(r, 0.0, 0.0), (r, 0.0, h)]
     cs = [Circle3((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), r), Circle3((0.0, 0.0, h), (0.0, 0.0, 1.0), r)]
     z = (0.0, 0.0, 1.0)
-    faces = [Face(PlaneSurface(_plane((0.0, 0.0, -1.0), (0.0, 0.0, 0.0))), [[Coedge(1, 1, -1)]]),
-             Face(PlaneSurface(_plane(z, (0.0, 0.0, h))), [[Coedge(2, 2, 2)]]),
+    faces = [Face(PlaneSurface(_plane((0.0, 0.0, -1.0), (0.0, 0.0, 0.0))), [[Coedge(1, 1, -1)]], "bottom"),
+             Face(PlaneSurface(_plane(z, (0.0, 0.0, h))), [[Coedge(2, 2, 2)]], "top"),
              Face(CylinderSurface((0.0, 0.0, 0.0), z, (1.0, 0.0, 0.0), r, 1),
-                  [[Coedge(1, 1, 1), Coedge(1, 2, 0), Coedge(2, 2, -2), Coedge(2, 1, 0)]])]
+                  [[Coedge(1, 1, 1), Coedge(1, 2, 0), Coedge(2, 2, -2), Coedge(2, 1, 0)]], "side")]
     s = Solid(vs, cs, faces)
     at === nothing ? s : transform(s, at)
 end
@@ -99,17 +102,18 @@ function extrude(outer::AbstractVector{Piece}, height::Real; holes = Vector{Piec
     # arcs run counterclockwise (k > 0) or clockwise about +z on the circle at height z
     K(p, z) = sign(p.φ) * _circleid!(circles, Circle3((p.c[1], p.c[2], z), (0.0, 0.0, 1.0), p.r), 1e3 * tol)
     ring(l, z) = [Coedge(V(p.a, z), V(p.b, z), _isarc(p) ? K(p, z) : 0) for p in l]
-    faces = Face[Face(PlaneSurface(_plane((0.0, 0.0, 1.0), (0.0, 0.0, h))), [ring(l, h) for l in loops]),
-                 Face(PlaneSurface(_plane((0.0, 0.0, -1.0), (0.0, 0.0, 0.0))), [reverse!(map(reverse, ring(l, 0.0))) for l in loops])]
-    for l in loops, p in l
+    faces = Face[Face(PlaneSurface(_plane((0.0, 0.0, 1.0), (0.0, 0.0, h))), [ring(l, h) for l in loops], "top"),
+                 Face(PlaneSurface(_plane((0.0, 0.0, -1.0), (0.0, 0.0, 0.0))), [reverse!(map(reverse, ring(l, 0.0))) for l in loops], "bottom")]
+    for (j, l) in enumerate(loops), (i, p) in enumerate(l)
+        nm = j == 1 ? "side:$i" : "hole$(j-1):$i"
         a, b, ta, tb = V(p.a, 0.0), V(p.b, 0.0), V(p.a, h), V(p.b, h)
         if _isarc(p)
             # material is on the left of every loop: counterclockwise arcs bound it from outside
             S = CylinderSurface((p.c[1], p.c[2], 0.0), (0.0, 0.0, 1.0), (1.0, 0.0, 0.0), p.r, p.φ > 0 ? 1 : -1)
-            push!(faces, Face(S, [[Coedge(a, b, K(p, 0.0)), Coedge(b, tb, 0), Coedge(tb, ta, -K(p, h)), Coedge(ta, a, 0)]]))
+            push!(faces, Face(S, [[Coedge(a, b, K(p, 0.0)), Coedge(b, tb, 0), Coedge(tb, ta, -K(p, h)), Coedge(ta, a, 0)]], nm))
         else
             n = _cross(_sub((p.b..., 0.0), (p.a..., 0.0)), (0.0, 0.0, 1.0))
-            push!(faces, Face(PlaneSurface(_plane(n, (p.a..., 0.0))), [[Coedge(a, b, 0), Coedge(b, tb, 0), Coedge(tb, ta, 0), Coedge(ta, a, 0)]]))
+            push!(faces, Face(PlaneSurface(_plane(n, (p.a..., 0.0))), [[Coedge(a, b, 0), Coedge(b, tb, 0), Coedge(tb, ta, 0), Coedge(ta, a, 0)]], nm))
         end
     end
     s = Solid(ix.pts, circles, faces)

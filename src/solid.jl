@@ -63,7 +63,10 @@ outside) followed by the holes.
 struct Face
     surface::Surface
     loops::Vector{Vector{Coedge}}
+    name::String
 end
+Face(S::Surface, loops) = Face(S, loops, "")
+
 
 """
     Solid(vertices, circles, faces)
@@ -84,18 +87,34 @@ end
 
 Solid() = Solid(V3[], _Curve3[], Face[])
 
-function Solid(polygons::AbstractVector; tol = nothing)
+"""
+    facename(f::Face) -> String
+    facenames(s) -> Vector{String}
+    faces(s, name) -> Vector{Face}
+
+Faces carry persistent names: given by the primitive or feature that made them (`"+x"`,
+`"top"`, `"side"`, `"side:3"`, prefixed by the feature in a [`Model`](@ref)) and kept by
+booleans and motions. A face split by a boolean leaves several faces with its name.
+"""
+facename(f::Face) = f.name
+facenames(s::Solid) = unique!([f.name for f in s.faces])
+faces(s::Solid, name::AbstractString) = [f for f in s.faces if f.name == name]
+# the solid with face names mapped (names not in the map are kept)
+_rename(s::Solid, m::AbstractDict) = Solid(s.vertices, s.circles, [Face(f.surface, f.loops, get(m, f.name, f.name)) for f in s.faces])
+_prefixed(s::Solid, p::AbstractString) = Solid(s.vertices, s.circles, [Face(f.surface, f.loops, isempty(f.name) ? p : "$p:$(f.name)") for f in s.faces])
+
+function Solid(polygons::AbstractVector; tol = nothing, names = nothing)
     pts = [_v3(p) for poly in polygons for loop in poly for p in loop]
     tol = something(tol, _tol(pts))
     ix = _PointIndex{V3}(tol)
     faces = Face[]
-    for poly in polygons
+    for (k, poly) in enumerate(polygons)
         lps = [_dedup([get!(ix, _v3(p)) for p in loop]) for loop in poly]
         filter!(l -> length(l) >= 3, lps)
         isempty(lps) && continue
         n = _newell([ix.pts[i] for i in lps[1]])
         _norm(n) > 0 || continue
-        push!(faces, Face(PlaneSurface(_plane(n, ix.pts[lps[1][1]])), [_segloop(l) for l in lps]))
+        push!(faces, Face(PlaneSurface(_plane(n, ix.pts[lps[1][1]])), [_segloop(l) for l in lps], names === nothing ? "" : names[k]))
     end
     Solid(ix.pts, Circle3[], faces)
 end
@@ -491,7 +510,7 @@ circles and surfaces are transformed by the sandwich product.
 """
 function transform(s::Solid, M::PGA.Motor)
     Solid([_move(M, p) for p in s.vertices], _Curve3[_movecurve(C, p -> _move(M, p), d -> _dir(M, d), false) for C in s.circles],
-          [Face(_transform(f.surface, M), f.loops) for f in s.faces])
+          [Face(_transform(f.surface, M), f.loops, f.name) for f in s.faces])
 end
 (M::PGA.Motor)(s::Solid) = transform(s, M)
 
@@ -509,5 +528,5 @@ function mirror(s::Solid, pl::PGA.Plane)
     # a reflection turns counterclockwise arcs clockwise: the reversed loops run
     # counterclockwise again about the negated reflected circle normals
     Solid([_move(pl, p) for p in s.vertices], _Curve3[_movecurve(C, p -> _move(pl, p), d -> _dir(pl, d), true) for C in s.circles],
-          [Face(_reflect(f.surface, pl), [reverse!([reverse(e) for e in l]) for l in f.loops]) for f in s.faces])
+          [Face(_reflect(f.surface, pl), [reverse!([reverse(e) for e in l]) for l in f.loops], f.name) for f in s.faces])
 end

@@ -427,7 +427,7 @@ function _boolean(A::Solid, B::Solid, op::Symbol)
         end
     end
     keepA, keepB, flipB = _KEEP[op]
-    out = Tuple{Surface,Vector{Vector{_E3}}}[]
+    out = Tuple{Surface,Vector{Vector{_E3}},String}[]
     _collect!(out, A, FA, cutsA, FB, keepA, false, tol)
     _collect!(out, B, FB, cutsB, FA, keepB, flipB, tol)
     _assemble(out, tol)
@@ -510,7 +510,7 @@ function _collect!(out, S::Solid, FS, cuts, FO, keep, flip::Bool, tol)
             P = _lift(fd, _interior(r))
             _classify(P, _normal_at(f.surface, P), FO, tol) in keep || continue
             lps = isempty(cuts[k]) ? [[_e3(S, e) for e in l] for l in f.loops] : [[_lift(fd, p) for p in l] for l in r]
-            push!(out, flip ? (_flip(f.surface), [reverse!(map(_reverse3, l)) for l in lps]) : (f.surface, lps))
+            push!(out, flip ? (_flip(f.surface), [reverse!(map(_reverse3, l)) for l in lps], f.name) : (f.surface, lps, f.name))
         end
     end
 end
@@ -560,7 +560,7 @@ function _assemble(pieces, tol)
     ix = _PointIndex{V3}(mt)
     circles = _Curve3[]
     fs = Face[]
-    for (S, lps) in pieces
+    for (S, lps, name) in pieces
         loops = Vector{Coedge}[]
         for l in lps
             ces = Coedge[]
@@ -574,7 +574,7 @@ function _assemble(pieces, tol)
             end
             isempty(ces) || push!(loops, ces)
         end
-        isempty(loops) || push!(fs, Face(S, loops))
+        isempty(loops) || push!(fs, Face(S, loops, name))
     end
     s = _simplify(_merge_coplanar(_heal(Solid(ix.pts, circles, fs), mt), mt))
     problems = check(s)
@@ -593,12 +593,14 @@ function _nonmanifold(s::Solid)
     any(>(1), values(count)) || isodd(euler_characteristic(s))
 end
 
+_renamed(f::Face, loops) = Face(f.surface, loops, f.name)
+
 # split edges at vertices of other edges lying on them (T-junctions)
 function _heal(s::Solid, tol)
     V = s.vertices
     used = unique(i for f in s.faces for l in f.loops for e in l for i in (e.a, e.b))
     fs = map(s.faces) do f
-        Face(f.surface, map(f.loops) do l
+        _renamed(f, map(f.loops) do l
             out = Coedge[]
             for e in l
                 mids = Tuple{Float64,Int}[]
@@ -671,7 +673,8 @@ function _merge_coplanar(s::Solid, tol)
             r = findfirst(o -> _locate(q, [plps[o]], tol) == :inside, outers)
             r === nothing || push!(newfaces[r], loops[i])
         end
-        append!(fs, Face(S, lp) for lp in newfaces)
+        nm = minimum(j -> s.faces[j].name, g)      # merged neighbors keep the first name
+        append!(fs, Face(S, lp, nm) for lp in newfaces)
     end
     Solid(s.vertices, s.circles, fs)
 end
@@ -717,5 +720,5 @@ function _simplify(s::Solid)
             deleteat!(l, j)
         end
     end
-    Solid(V, s.circles, [Face(f.surface, loops[k]) for (k, f) in enumerate(s.faces)])
+    Solid(V, s.circles, [Face(f.surface, loops[k], f.name) for (k, f) in enumerate(s.faces)])
 end
