@@ -346,6 +346,10 @@ end
     vol = sum(t -> Solids._dot(pts[t[1]], Solids._cross(pts[t[2]], pts[t[3]])), tris) / 6
     @test vol ≈ volume(s)
     @test all(t -> Solids._norm(Solids._cross(Solids._sub(pts[t[2]], pts[t[1]]), Solids._sub(pts[t[3]], pts[t[1]]))) > 0, tris)
+    _, ftris, fidx = facetriangles(s)
+    @test ftris == tris && sort(unique(fidx)) == 1:length(s.faces)
+    w = wireframe(s)
+    @test length(w) == 24 && all(e -> length(e[2]) == 2 && occursin('|', e[1]), w)
     # many aligned holes (degenerate for naive ear clipping)
     grid = setdiff(box((0, 0, 0), (60, 60, 5)), reduce(∪, [box((x, y, -1), (x + 4, y + 4, 6)) for x in 5:11:49, y in 5:11:49]))
     @test isvalid(grid) && genus(grid) == 25 && volume(grid) ≈ 16000

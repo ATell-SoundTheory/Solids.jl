@@ -7,12 +7,34 @@ A triangle mesh of the boundary: `points` and index triples, counterclockwise se
 outside. Arcs and cylinders are divided into `n` steps per full turn.
 """
 function triangulate(s::Solid; n::Int = 64)
+    pts, tris, _ = facetriangles(s; n)
+    pts, tris
+end
+
+"""
+    facetriangles(s; n = 64) -> (points, triangles, faceindex)
+    wireframe(s; n = 64) -> Vector{Tuple{String,Vector{NTuple{3,Float64}}}}
+
+For viewers: the mesh of [`triangulate`](@ref) with the index of the face of each
+triangle (into `s.faces`), and the edges as named polylines (see [`edgename`](@ref)).
+"""
+function facetriangles(s::Solid; n::Int = 64)
     ix = _PointIndex{V3}(1e3 * _tol(s))
     tris = NTuple{3,Int}[]
-    for f in s.faces
+    fidx = Int[]
+    for (k, f) in enumerate(s.faces)
+        m = length(tris)
         _mesh!(tris, ix, s, f, f.surface, _loops2d(s, f), n)
+        append!(fidx, fill(k, length(tris) - m))
     end
-    ix.pts, tris
+    ix.pts, tris, fidx
+end
+function wireframe(s::Solid; n::Int = 64)
+    map(_edgelist(s)) do e
+        pts = _samples(s, e, n)
+        push!(pts, s.vertices[e.b])
+        (edgename(s, e), pts)
+    end
 end
 
 _mesh!(tris, ix, s::Solid, f::Face, S::_RevSurface, lps, n) = _revmesh!(tris, ix, S, lps, n)

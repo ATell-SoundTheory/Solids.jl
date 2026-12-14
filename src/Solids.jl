@@ -18,7 +18,7 @@ export box, prism, cylinder, sphere, cone, torus, extrude, revolve, segment2d, a
 export faces, nfaces, nvertices, nedges, plane, loops, points
 export volume, area, centroid, boundingbox, shells, nsolids, euler_characteristic, genus, check
 export transform, translate, rotate, mirror
-export triangulate, write_stl
+export triangulate, facetriangles, wireframe, write_stl
 export facename, facenames, edgename, edgenames, edges, Model, Feature, param!, feature!, edit!, suppress!, remove!, rebuild!, body, bodies, placement
 
 include("geometry.jl")
