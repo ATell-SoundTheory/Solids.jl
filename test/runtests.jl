@@ -499,6 +499,38 @@ end
     end
 end
 
+@testset "fillets and chamfers" begin
+    spandrel(r, φ) = r^2 * (cot(φ / 2) - (π - φ) / 2)       # between a corner of angle φ and the fillet
+    k = (10 - 3π) / (3 * (4 - π))                            # its centroid from a right corner, per radius
+    b = box((0, 0, 0), (10, 10, 10))
+    f = fillet(b, "+x|+y", 2)
+    @test isvalid(f) && volume(f) ≈ 1000 - 10 * spandrel(2, π / 2)
+    @test volume(chamfer(b, "+x|+y", 2)) ≈ 980
+    @test_throws ArgumentError fillet(b, "+x|-x", 1)
+    # a 60° edge of a triangular prism
+    tri = prism([(0, 0), (10, 0), (5, 5sqrt(3))], 4)
+    e60 = first(filter(n -> occursin("|", n) && !occursin("bottom", n) && !occursin("top", n), edgenames(tri)))
+    @test volume(fillet(tri, e60, 1)) ≈ volume(tri) - 4 * spandrel(1, π / 3)
+    # inside edges are filled
+    m = Model()
+    feature!(m, "Base", p -> box((0, 0, 0), (10, 10, 2)))
+    feature!(m, "Wall", p -> box((0, 0, 0), (2, 10, 10)); op = :join)
+    L = body(m)
+    @test volume(fillet(L, "Base:+z|Wall:+x", 1)) ≈ volume(L) + 10 * spandrel(1, π / 2)
+    @test volume(chamfer(L, "Base:+z|Wall:+x", 1)) ≈ volume(L) + 5
+    # circular edges: rims of cylinders, holes and bosses (Pappus)
+    c = cylinder((0, 0, 0), 5, 10)
+    @test volume(fillet(c, "side|top", 1)) ≈ volume(c) - 2π * (5 - k) * spandrel(1, π / 2)
+    m = Model()
+    feature!(m, "Plate", p -> box((-10, -10, 0), (10, 10, 4)))
+    feature!(m, "Hole", p -> cylinder((0, 0, -1), 3, 6); op = :cut)
+    feature!(m, "Boss", p -> cylinder((5, 5, 4), 2, 3); op = :join)
+    P = body(m)
+    fh = fillet(P, ["Hole:side|Plate:+z", "Boss:side|Plate:+z"], 0.5)
+    @test isvalid(fh) && volume(fh) ≈ volume(P) - 2π * (3 + 0.5k) * spandrel(0.5, π / 2) + 2π * (2 + 0.5k) * spandrel(0.5, π / 2)
+    @test isvalid(fillet(P, ["Plate:+x|Plate:+y", "Plate:+x|Plate:+z", "Plate:+y|Plate:+z"], 1))
+end
+
 @testset "models" begin
     @test sort(facenames(box((0, 0, 0), (1, 2, 3)))) == ["+x", "+y", "+z", "-x", "-y", "-z"]
     @test sort(facenames(cone(2, 1, 3))) == ["bottom", "side", "top"] && sort(facenames(torus(3, 1))) == ["inner", "outer"]

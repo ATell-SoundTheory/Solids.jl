@@ -92,6 +92,11 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   2D domain (the plane, the unrolled surface of revolution, or the stereographic image of the sphere,
   projected from a pole chosen away from all the circles involved), and the pieces are
   classified as inside, outside or on the other solid. Coplanar neighbors are merged.
+- **Fillets and chamfers**: `fillet(s, edge, r)` and `chamfer(s, edge, d)` round or bevel
+  edges by name (or a vector of names): straight edges between two planar faces at any
+  angle, and circular edges between a plane and a coaxial cylinder (the rims of holes and
+  bosses). Outside edges are cut back and inside edges filled, by booleans with a prism
+  along the edge or a revolved section; where fillets meet, the corner is their overlap.
 - **Models**: `Model`, `param!`, `feature!` (ops `:new`, `:join`, `:cut`, `:intersect`),
   `edit!`, `suppress!`, `remove!`, `rebuild!`, `body`, `bodies`; failing features are
   skipped and reported in `m.errors`. Faces are named by primitives (`box`: `±x`, `±y`,
