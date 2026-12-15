@@ -194,7 +194,8 @@ function _tracecurves(S1, S2, lo::V3, hi::V3, tol)
     n = 14
     # (on a fillet's tube the meet is near points of the tube: those, not a grid of the box)
     P = S1 isa PipeSurface ? S1 : S2 isa PipeSurface ? S2 : nothing
-    starts = P === nothing ? [_add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3]))) for k in 0:n, j in 0:n, i in 0:n] :
+    Nb = S1 isa NurbsSurface ? S1 : S2 isa NurbsSurface ? S2 : nothing
+    starts = Nb !== nothing ? _nurbspoints(Nb, lo, hi) : P === nothing ? [_add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3]))) for k in 0:n, j in 0:n, i in 0:n] :
              _tubepoints(P, lo, hi)     # (the grid in the order it always had: i slowest)
     for x in starts
         y = _ontoboth(S1, S2, x, 1e-12 * diag)
@@ -405,6 +406,7 @@ function _q0(g::_Tr2, t)
     S isa PlaneSurface && return _to2d(_frame(S), X)
     S isa SphereSurface && return _proj(S, X)
     S isa PipeSurface && return _pipe2d(S, X)
+    S isa NurbsSurface && return _nurbs2d(S, X)
     θ = _theta(S, X)
     base = _trbase(g, t)
     (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π), _vpar(S, X))
@@ -415,6 +417,7 @@ function _tmap(g::_Tr2, X::V3, base)
     S isa PlaneSurface && return _to2d(_frame(S), X)
     S isa SphereSurface && return _proj(S, X)
     S isa PipeSurface && return _pipe2d(S, X)
+    S isa NurbsSurface && return _nurbs2d(S, X)
     θ = _theta(S, X)
     (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π) + g.shift, _vpar(S, X))
 end

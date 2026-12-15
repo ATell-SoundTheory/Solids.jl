@@ -721,6 +721,40 @@ end
     @test volume(revolve(sk; axis = ((0, -1), (1, 0)))) > 0
 end
 
+@testset "NURBS surfaces and lofts" begin
+    up(h) = P3.translation(0.0, 0.0, h)
+    sq(a) = [segment2d((-a, -a), (a, -a)), segment2d((a, -a), (a, a)), segment2d((a, a), (-a, a)), segment2d((-a, a), (-a, -a))]
+    rr(a, b, r) = [segment2d((-a + r, -b), (a - r, -b)), arc2d((a - r, -b + r), r, -π / 2, π / 2), segment2d((a, -b + r), (a, b - r)), arc2d((a - r, b - r), r, 0, π / 2),
+                   segment2d((a - r, b), (-a + r, b)), arc2d((-a + r, b - r), r, π / 2, π / 2), segment2d((-a, b - r), (-a, -b + r)), arc2d((-a + r, -b + r), r, π, π / 2)]
+    Ar(a, b, r) = 4a * b - (4 - π) * r^2
+    prismoid(A1, Am, A2, h) = h / 6 * (A1 + 4Am + A2)       # exact for ruled sides between parallel planes
+    L = loft([(sq(2), nothing), (sq(1), up(5))])
+    @test isvalid(L) && volume(L) ≈ prismoid(16, 9, 4, 5) && sort(unique(facenames(L))) == ["end", "side:1", "side:2", "side:3", "side:4", "start"]
+    @test count(f -> f.surface isa NurbsSurface, L.faces) == 4
+    # whole circles (a frustum, an oblique cylinder): exact
+    F = loft([([circle2d((0, 0), 3)], nothing), ([circle2d((0, 0), 1)], up(6))])
+    @test isvalid(F) && volume(F) ≈ π * 6 / 3 * 13 && area(F) ≈ π * 4 * sqrt(40) + 10π
+    @test volume(loft([([circle2d((0, 0), 2)], nothing), ([circle2d((3, 1), 2)], up(4))])) ≈ 16π
+    R = loft([(rr(4, 3, 1), nothing), (rr(2, 1.5, 0.5), up(6))])
+    @test isvalid(R) && volume(R) ≈ prismoid(Ar(4, 3, 1), Ar(3, 2.25, 0.75), Ar(2, 1.5, 0.5), 6)
+    # turned 45°: the sides twist (the mid section a square of the halfway corners)
+    T = loft([(sq(2), nothing), (sq(2), up(5) * P3.rotation(P3.Line(P3.Point(0, 0, 0), P3.Point(0, 0, 1)), π / 4))])
+    @test isvalid(T) && volume(T) ≈ prismoid(16, 16cos(π / 8)^2, 16, 5)
+    # the second profile turning the other way, starting elsewhere: matched
+    @test volume(loft([(sq(2), nothing), (circshift(reverse([segment2d(p.b, p.a) for p in sq(1)]), 2), up(5))])) ≈ prismoid(16, 9, 4, 5)
+    # booleans, transforms, meshes and STEP
+    @test volume(setdiff(R, box((-10, -10, -1), (0, 10, 10)))) ≈ volume(R) / 2
+    @test volume(R ∪ box((-1, -1, 5), (1, 1, 8))) ≈ volume(R) + 8
+    drilled = setdiff(R, translate(rotate(cylinder((0, 0, -10), 0.5, 20.0), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), π / 2), 0, 0, 3))
+    pts, tris = triangulate(drilled; n = 512)
+    @test isvalid(drilled) && isapprox(volume(drilled), sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6; rtol = 1e-4)
+    @test volume(mirror(R, P3.Plane(1, 0, 0, -5))) ≈ volume(R) && volume(rotate(R, P3.Line(P3.Point(0, 0, 0), P3.Point(1, 1, 0)), 0.7)) ≈ volume(R)
+    st = sprint(io -> write_step(io, ["R" => R]))
+    @test count("RATIONAL_B_SPLINE_SURFACE", st) == 8
+    @test_throws "same number of pieces" loft([(sq(2), nothing), ([circle2d((0, 0), 1)], up(5))])
+    @test_throws "two profiles" loft([(sq(2), nothing)])
+end
+
 @testset "sweeps" begin
     sq = [segment2d((-1, -1), (1, -1)), segment2d((1, -1), (1, 1)), segment2d((1, 1), (-1, 1)), segment2d((-1, 1), (-1, -1))]
     ring = [circle2d((0, 0), 1)]

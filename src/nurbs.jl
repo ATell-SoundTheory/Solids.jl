@@ -1,0 +1,249 @@
+# NURBS surfaces: rational B-spline patches (as lofts make them). A patch is evaluated a
+# little beyond its parameter range too (the end polynomials continued), so that the meets
+# of its faces with other surfaces can be traced across their edges.
+
+# --- B-spline basis functions ------------------------------------------------------------------
+
+# the knot span of u: the index i (1-based) of the last basis function nonzero there, the
+# first or last span for u outside the knots (continuing their polynomials)
+function _nspan(U::Vector{Float64}, p::Int, u)
+    n = length(U) - p - 1          # number of basis functions
+    u >= U[n+1] && return n
+    u <= U[p+1] && return p + 1
+    lo, hi = p + 1, n + 1
+    while hi - lo > 1
+        mid = (lo + hi) ÷ 2
+        u < U[mid] ? (hi = mid) : (lo = mid)
+    end
+    lo
+end
+# the p + 1 basis functions nonzero in span i at u, and their first derivatives (Piegl and
+# Tiller A2.3)
+function _nbasisd(U::Vector{Float64}, p::Int, i::Int, u)
+    ndu = zeros(p + 1, p + 1)
+    left, right = zeros(p + 1), zeros(p + 1)
+    ndu[1, 1] = 1.0
+    for j in 1:p
+        left[j+1] = u - U[i+1-j]
+        right[j+1] = U[i+j] - u
+        saved = 0.0
+        for r in 0:j-1
+            ndu[j+1, r+1] = right[r+2] + left[j-r+1]
+            t = ndu[r+1, j] / ndu[j+1, r+1]
+            ndu[r+1, j+1] = saved + right[r+2] * t
+            saved = left[j-r+1] * t
+        end
+        ndu[j+1, j+1] = saved
+    end
+    N = [ndu[r+1, p+1] for r in 0:p]
+    p == 0 && return N, zeros(1)
+    D = zeros(p + 1)
+    for r in 0:p
+        d = 0.0
+        r >= 1 && (d += ndu[r, p] / ndu[p+1, r])
+        r <= p - 1 && (d -= ndu[r+1, p] / ndu[p+1, r+1])
+        D[r+1] = p * d
+    end
+    N, D
+end
+
+# --- the surface -------------------------------------------------------------------------------------
+
+"""
+    NurbsSurface(pu, pv, U, V, P, W; sense = 1)
+
+A rational B-spline surface of degrees `pu`, `pv` with knot vectors `U`, `V` (clamped, on
+[0, 1]), control points `P[i, j]` and weights `W[i, j]`; with `sense` +1 its normal
+`S_u × S_v` points out of the solid. Faces on it have the domain (u, v) scaled by `su`, `sv`
+(about the lengths of the patch's sides), so that lengths there are near those in space.
+"""
+struct NurbsSurface <: Surface
+    pu::Int
+    pv::Int
+    U::Vector{Float64}
+    V::Vector{Float64}
+    P::Matrix{V3}
+    W::Matrix{Float64}
+    sense::Int
+    su::Float64
+    sv::Float64
+    grid::Vector{Tuple{Float64,Float64,V3}}            # samples (u, v, point), for locating
+    last::Base.RefValue{Tuple{V3,Float64,Float64}}      # the last point located
+end
+const _NEXT = 0.25        # how far beyond [0, 1] the patch is continued
+function NurbsSurface(pu, pv, U, V, P, W; sense = 1)
+    S0 = NurbsSurface(pu, pv, Float64.(U), Float64.(V), P, Float64.(W), sense, 1.0, 1.0, Tuple{Float64,Float64,V3}[], Ref(((Inf, Inf, Inf), 0.0, 0.0)))
+    # the scales: the mean lengths of the u and v lines
+    len(f) = sum(_norm(_sub(f(k / 16), f((k - 1) / 16))) for k in 1:16)
+    su = sum(len(u -> _npoint(S0, u, v)) for v in (0.0, 0.5, 1.0)) / 3
+    sv = sum(len(v -> _npoint(S0, u, v)) for u in (0.0, 0.5, 1.0)) / 3
+    grid = [(u, v, _npoint(S0, u, v)) for u in range(-_NEXT, 1 + _NEXT; length = 49) for v in range(-_NEXT, 1 + _NEXT; length = 25)]
+    NurbsSurface(pu, pv, S0.U, S0.V, P, S0.W, sense, max(su, 1e-12), max(sv, 1e-12), grid, Ref(((Inf, Inf, Inf), 0.0, 0.0)))
+end
+# the point and its first derivatives at (u, v)
+function _nders(S::NurbsSurface, u, v)
+    iu, iv = _nspan(S.U, S.pu, u), _nspan(S.V, S.pv, v)
+    Nu, Du = _nbasisd(S.U, S.pu, iu, u)
+    Nv, Dv = _nbasisd(S.V, S.pv, iv, v)
+    A = Au = Av = (0.0, 0.0, 0.0)
+    w = wu = wv = 0.0
+    for a in 0:S.pu, b in 0:S.pv
+        i, j = iu - S.pu + a, iv - S.pv + b
+        ww = S.W[i, j]
+        q = _mul(S.P[i, j], ww)
+        nu, du, nv, dv = Nu[a+1], Du[a+1], Nv[b+1], Dv[b+1]
+        A = _add(A, _mul(q, nu * nv)); Au = _add(Au, _mul(q, du * nv)); Av = _add(Av, _mul(q, nu * dv))
+        w += ww * nu * nv; wu += ww * du * nv; wv += ww * nu * dv
+    end
+    X = _mul(A, 1 / w)
+    X, _mul(_sub(Au, _mul(X, wu)), 1 / w), _mul(_sub(Av, _mul(X, wv)), 1 / w)
+end
+_npoint(S::NurbsSurface, u, v) = _nders(S, u, v)[1]
+
+# the parameters of the patch's point nearest to x (within its continuation): from the
+# nearest sample, by Newton on the foot conditions
+function _nnear(S::NurbsSurface, x::V3)
+    lx, lu, lv = S.last[]
+    lx == x && return lu, lv
+    k = argmin(k -> (q = S.grid[k][3]; (q[1] - x[1])^2 + (q[2] - x[2])^2 + (q[3] - x[3])^2), eachindex(S.grid))
+    u, v = S.grid[k][1], S.grid[k][2]
+    for _ in 1:40
+        X, Xu, Xv = _nders(S, u, v)
+        d = _sub(X, x)
+        a, b, c = _dot(Xu, Xu), _dot(Xu, Xv), _dot(Xv, Xv)
+        g1, g2 = _dot(d, Xu), _dot(d, Xv)
+        det = a * c - b^2
+        det > 0 || break
+        du, dv = -(c * g1 - b * g2) / det, -(a * g2 - b * g1) / det
+        u2 = clamp(u + du, -_NEXT, 1 + _NEXT)
+        v2 = clamp(v + dv, -_NEXT, 1 + _NEXT)
+        done = abs(u2 - u) < 1e-15 && abs(v2 - v) < 1e-15
+        u, v = u2, v2
+        done && break
+    end
+    S.last[] = (x, u, v)
+    u, v
+end
+function _sdist(S::NurbsSurface, p::V3)
+    u, v = _nnear(S, p)
+    X, Xu, Xv = _nders(S, u, v)
+    S.sense * _dot(_sub(p, X), _unit(_cross(Xu, Xv)))
+end
+function _normal_at(S::NurbsSurface, p::V3)
+    u, v = _nnear(S, p)
+    _, Xu, Xv = _nders(S, u, v)
+    _mul(_unit(_cross(Xu, Xv)), S.sense)
+end
+_nurbs2d(S::NurbsSurface, p::V3) = ((u, v) = _nnear(S, p); (S.su * u, S.sv * v))
+_to3d(S::NurbsSurface, q::V2) = _npoint(S, q[1] / S.su, q[2] / S.sv)
+function _dmap(S::NurbsSurface, X, Xd)
+    u, v = _nnear(S, X)
+    _, Xu, Xv = _nders(S, u, v)
+    a, b, c = _dot(Xu, Xu), _dot(Xu, Xv), _dot(Xv, Xv)
+    g1, g2 = _dot(Xd, Xu), _dot(Xd, Xv)
+    det = a * c - b^2
+    (S.su * (c * g1 - b * g2) / det, S.sv * (a * g2 - b * g1) / det)
+end
+
+_flip(S::NurbsSurface) = NurbsSurface(S.pu, S.pv, S.U, S.V, S.P, S.W, -S.sense, S.su, S.sv, S.grid, Ref(((Inf, Inf, Inf), 0.0, 0.0)))
+_movenurbs(S::NurbsSurface, f, flip) = NurbsSurface(S.pu, S.pv, S.U, S.V, map(f, S.P), S.W; sense = flip ? -S.sense : S.sense)
+_transform(S::NurbsSurface, M::PGA.Motor) = _movenurbs(S, p -> _move(M, p), false)
+# (a mirror image's S_u × S_v turns inward)
+_reflect(S::NurbsSurface, pl::PGA.Plane) = _movenurbs(S, p -> _move(pl, p), true)
+_coincident(A::NurbsSurface, B::NurbsSurface, tol) = A.P == B.P && A.W == B.W && A.U == B.U && A.V == B.V ? (A.sense == B.sense ? :same : :opposite) : nothing
+_meet(A::NurbsSurface, B::Surface, tol) = _unsupported("a NURBS surface")
+_meet(B::Surface, A::NurbsSurface, tol) = _unsupported("a NURBS surface")
+_meet(A::NurbsSurface, B::NurbsSurface, tol) = _coincident(A, B, tol) === nothing ? _unsupported("a NURBS surface") : :coincident
+_meet(A::NurbsSurface, B::PipeSurface, tol) = _unsupported("a NURBS surface")
+_meet(B::PipeSurface, A::NurbsSurface, tol) = _unsupported("a NURBS surface")
+_offset(S::NurbsSurface, d) = throw(ArgumentError("can't hollow bodies with lofted faces yet"))
+
+# points of the patch within a box (seeds for tracing its meets)
+function _nurbspoints(S::NurbsSurface, lo::V3, hi::V3)
+    m = 0.05 * _norm(_sub(hi, lo))
+    [q for (_, _, q) in S.grid if all(j -> lo[j] - m <= q[j] <= hi[j] + m, 1:3)]
+end
+
+# where the ray p + s d meets the patch: sign changes of the distance, sampled finely within
+# the patch's box, kept where the point is on the patch
+function _rayhits(S::NurbsSurface, p::V3, d::V3)
+    pts = [q for (_, _, q) in S.grid]
+    lo = ntuple(k -> minimum(q[k] for q in pts), 3)
+    hi = ntuple(k -> maximum(q[k] for q in pts), 3)
+    size = _norm(_sub(hi, lo))
+    s0, s1 = -Inf, Inf
+    for k in 1:3
+        if abs(d[k]) < 1e-300
+            lo[k] <= p[k] <= hi[k] || return Float64[]
+        else
+            a, b = (lo[k] - p[k]) / d[k], (hi[k] - p[k]) / d[k]
+            s0, s1 = max(s0, min(a, b)), min(s1, max(a, b))
+        end
+    end
+    s0 < s1 || return Float64[]
+    f(s) = _sdist(S, _add(p, _mul(d, s)))
+    n = max(2, ceil(Int, (s1 - s0) * _norm(d) / (size / 200)))
+    out = Float64[]
+    sa, fa = s0, f(s0)
+    for i in 1:n
+        sb = s0 + (s1 - s0) * i / n
+        fb = f(sb)
+        if (fa > 0) != (fb > 0)
+            a, b, ga = sa, sb, fa
+            for _ in 1:60
+                m = (a + b) / 2
+                gm = f(m)
+                (gm > 0) == (ga > 0) ? ((a, ga) = (m, gm)) : (b = m)
+            end
+            x = _add(p, _mul(d, (a + b) / 2))
+            u, v = _nnear(S, x)
+            # (a sign change where the nearest point jumps is no hit)
+            _norm(_sub(_npoint(S, u, v), x)) <= 1e-7 * size && push!(out, (a + b) / 2)
+        end
+        sa, fa = sb, fb
+    end
+    out
+end
+
+# --- faces on a patch: loops, measures, meshes --------------------------------------------------
+
+# circles (a loft's profile arcs) as images of curves: the parameter range and derivative,
+# and their plane (which the patch crosses there)
+_crange(C::Circle3) = (true, 0.0, 2π)
+function _cpointd(C::Circle3, θ)
+    e1, e2 = _circleframe(C)
+    _cpoint(C, θ), _add(_mul(e1, -C.r * sin(θ)), _mul(e2, C.r2 * cos(θ)))
+end
+_crossing(S::NurbsSurface, C::Circle3) = (n = _unit(C.n); p -> _dot(_sub(p, C.c), n))
+
+function _loops2d(s::Solid, f::Face, S::NurbsSurface)
+    [map(l) do e
+        pa, pb = s.vertices[e.a], s.vertices[e.b]
+        e.k == 0 && return _seg(_nurbs2d(S, pa), _nurbs2d(S, pb))      # (a loft's rulings and straight edges)
+        C = s.circles[abs(e.k)]
+        t0 = _cangle(C, pa)
+        _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
+    end for l in f.loops]
+end
+# the point and the domain's X_U × X_V at (U, V) for all V, at U
+_njacat(S::NurbsSurface, U) = V -> begin
+    X, Xu, Xv = _nders(S, U / S.su, V / S.sv)
+    X, _mul(_cross(Xu, Xv), 1 / (S.su * S.sv))
+end
+function _nurbssign(S::NurbsSurface, lps)
+    q = first(first(lps)).a
+    c = reduce((a, b) -> _add(a, b), (p.a for l in lps for p in l))
+    m = _mul(c, 1 / sum(length, lps))                   # (inside the loop, roughly)
+    x, n = _njacat(S, m[1])(m[2])
+    _dot(n, _normal_at(S, x)) > 0 ? 1.0 : -1.0
+end
+_facearea(s::Solid, f::Face, S::NurbsSurface) = (lps = _loops2d(s, f); _nurbssign(S, lps) * _pipegreen(U -> (J = _njacat(S, U); V -> _norm(J(V)[2])), lps))
+function _facevolume(s::Solid, f::Face, S::NurbsSurface)
+    lps = _loops2d(s, f)
+    σ = _nurbssign(S, lps)
+    σ * _pipegreen(U -> (J = _njacat(S, U); V -> (xn = J(V); σ * _dot(xn[1], xn[2]))), lps) / 3
+end
+function _mesh!(tris, ix, s::Solid, f::Face, S::NurbsSurface, lps, n)
+    m = n isa _Res ? n.n : n
+    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), S.su / max(8, m ÷ 2), S.sv / max(2, m ÷ 8), _nurbssign(S, lps) < 0)
+end

@@ -13,8 +13,8 @@ using CliffordGeometry
 const PGA = CliffordGeometry.PGA3D
 
 export Solid, Face, PGA
-export Surface, PlaneSurface, CylinderSurface, ConeSurface, SphereSurface, TorusSurface, Circle3, Coedge, surface, axis
-export box, prism, cylinder, sphere, cone, torus, extrude, revolve, sweep, segment2d, arc2d, circle2d
+export Surface, PlaneSurface, CylinderSurface, ConeSurface, SphereSurface, TorusSurface, NurbsSurface, Circle3, Coedge, surface, axis
+export box, prism, cylinder, sphere, cone, torus, extrude, revolve, sweep, loft, segment2d, arc2d, circle2d
 export faces, nfaces, nvertices, nedges, plane, loops, points
 export volume, area, centroid, boundingbox, shells, nsolids, euler_characteristic, genus, check
 export transform, translate, rotate, mirror
@@ -33,10 +33,12 @@ include("boolean.jl")
 include("quartic.jl")
 include("sphere.jl")
 include("pipe.jl")
+include("nurbs.jl")
 include("traced.jl")
 include("revolve.jl")
 include("fillet.jl")
 include("sweep.jl")
+include("loft.jl")
 include("mesh.jl")
 include("model.jl")
 include("step.jl")

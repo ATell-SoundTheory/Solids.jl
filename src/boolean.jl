@@ -85,6 +85,7 @@ function _locate3(fd::_FaceData, p::V3, tol)
     fd.surface isa PlaneSurface && return _locate(_to2d(_frame(fd.surface), p), fd.loops2, tol)
     fd.surface isa SphereSurface && return _locate(_proj(fd.surface, p), fd.loops2, tol)
     fd.surface isa PipeSurface && return _locate(_pipe2d(fd.surface, p), fd.loops2, tol)
+    fd.surface isa NurbsSurface && return _locate(_nurbs2d(fd.surface, p), fd.loops2, tol)
     best = :outside
     for q in _images(fd, p, tol)
         l = _locate(q, fd.loops2, tol)
@@ -489,6 +490,8 @@ function _lift(fd::_FaceData, p::Piece)
         _dot(_cross(_sub(a, C.c), t3), C.n) < 0 && (C = _withnormal(C, _mul(C.n, -1)))
         return (a, b, C)
     end
+    # straight on a patch: a loft's ruling or straight edge
+    S isa NurbsSurface && return (a, b, nothing)
     if S isa PipeSurface   # straight on a tube: a cross section (u constant)
         _, tn, d1, b1 = _pframe(S, p.a[1] / S.ρ)
         n = _unit(_matv(S.Q, _cross(d1, b1)))

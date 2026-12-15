@@ -591,15 +591,17 @@ end
 
 # vertical strips of the domain between the boundary pieces, as on surfaces of revolution
 function _mesh!(tris, ix, s::Solid, f::Face, S::PipeSurface, lps, n)
+    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), 2π * S.ρ / _turns(n, S.ρ), 2π * S.r / _turns(n, S.r), _pipesign(S, lps) < 0)
+end
+# strips of a domain at steps su (across u), cut into quads between the boundary pieces (in
+# steps of at most sv), mapped by P; flipped where the domain's normal points in
+function _stripmesh!(tris, ix, lps, Pm, su, sv, flip)
     pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : (p,))]
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
-    step = 2π * S.ρ / _turns(n, S.ρ)
-    us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / step) + 1)))]))
+    us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / su) + 1)))]))
     vat(p, u) = _isgen(p) ? _vatu(p, u) : p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
-    P(u, v) = get!(ix, _to3d(S, (u, v)))
-    flip = _pipesign(S, lps) < 0
+    P(u, v) = get!(ix, Pm(u, v))
     tri!(a, b, c) = (a != b && b != c && a != c) && push!(tris, flip ? (a, c, b) : (a, b, c))
-    vs = 2π * S.r / _turns(n, S.r)
     for k in 1:length(us)-1
         u0, u1 = us[k], us[k+1]
         u1 - u0 > 1e-12 * max(1.0, abs(u1)) || continue
@@ -607,7 +609,7 @@ function _mesh!(tris, ix, s::Solid, f::Face, S::PipeSurface, lps, n)
         cross = sort!([p for p in pieces if min(p.a[1], p.b[1]) < um < max(p.a[1], p.b[1])]; by = p -> vat(p, um))
         for j in 1:2:length(cross)-1
             l0, l1, h0, h1 = vat(cross[j], u0), vat(cross[j], u1), vat(cross[j+1], u0), vat(cross[j+1], u1)
-            m = max(1, ceil(Int, max(h0 - l0, h1 - l1) / vs))
+            m = max(1, ceil(Int, max(h0 - l0, h1 - l1) / sv))
             for i in 1:m
                 t0, t1 = (i - 1) / m, i / m
                 a, b = P(u0, l0 + t0 * (h0 - l0)), P(u1, l1 + t0 * (h1 - l1))

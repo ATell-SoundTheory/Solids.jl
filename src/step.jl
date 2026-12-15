@@ -53,6 +53,16 @@ function _stepsurface!(w, S::PlaneSurface)
     o, u, _ = _frame(S.plane)
     _ent!(w, "PLANE('',$(_sax!(w, o, _normal(S.plane), u)))"), true
 end
+# a NURBS patch as it is (S_u × S_v outward with sense +1)
+function _stepsurface!(w, S::NurbsSurface)
+    rows = [_slist([_spt!(w, S.P[i, j]) for j in axes(S.P, 2)]) for i in axes(S.P, 1)]
+    ku, kv = unique(S.U), unique(S.V)
+    mult(U, ks) = [count(==(k), U) for k in ks]
+    wrows = _slist([_slist(_sreal.(S.W[i, :])) for i in axes(S.W, 1)])
+    _ent!(w, "(BOUNDED_SURFACE() B_SPLINE_SURFACE($(S.pu),$(S.pv),$(_slist(rows)),.UNSPECIFIED.,.F.,.F.,.F.) " *
+             "B_SPLINE_SURFACE_WITH_KNOTS($(_slist(mult(S.U, ku))),$(_slist(mult(S.V, kv))),$(_slist(_sreal.(ku))),$(_slist(_sreal.(kv))),.UNSPECIFIED.) " *
+             "GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE($wrows) REPRESENTATION_ITEM('') SURFACE())"), S.sense > 0
+end
 _stepsurface!(w, S::CylinderSurface) = _ent!(w, "CYLINDRICAL_SURFACE('',$(_sax!(w, S.c, S.a, S.e1)),$(_sreal(S.r)))"), S.sense > 0
 function _stepsurface!(w, S::ConeSurface)
     abs(S.β) < 1e-12 && return _ent!(w, "CYLINDRICAL_SURFACE('',$(_sax!(w, S.c, S.a, S.e1)),$(_sreal(S.ρ0)))"), S.sense > 0
