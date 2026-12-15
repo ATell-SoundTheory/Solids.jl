@@ -721,6 +721,34 @@ end
     @test volume(revolve(sk; axis = ((0, -1), (1, 0)))) > 0
 end
 
+@testset "sweeps" begin
+    sq = [segment2d((-1, -1), (1, -1)), segment2d((1, -1), (1, 1)), segment2d((1, 1), (-1, 1)), segment2d((-1, 1), (-1, -1))]
+    ring = [circle2d((0, 0), 1)]
+    s = sweep(sq, [(:line, (0, 0, 0), (0, 0, 10))])
+    @test isvalid(s) && volume(s) ≈ 40 && sort(unique(facenames(s))) == ["end", "side:1", "side:2", "side:3", "side:4", "start"]
+    # along lines and arcs that join smoothly (Pappus: area times the centroid's path)
+    s = sweep(ring, [(:line, (0, 0, 0), (0, 0, 10)), (:arc, (5, 0, 10), (0, 1, 0), (0, 0, 10), π / 2), (:line, (5, 0, 15), (15, 0, 15))])
+    @test isvalid(s) && volume(s) ≈ π * (20 + 5π / 2)
+    holed = [segment2d((-2, -2), (2, -2)), segment2d((2, -2), (2, 2)), arc2d((0, 2), 2, 0, π), segment2d((-2, 2), (-2, -2))]
+    A = 16 + 2π - π / 4
+    s = sweep(holed, [(:line, (0, 0, 0), (0, 0, 10)), (:arc, (8, 0, 10), (0, 1, 0), (0, 0, 10), π / 2)]; holes = [[circle2d((0, 0), 0.5)]])
+    @test isvalid(s) && volume(s) ≈ A * 10 + A * π / 2 * 8
+    # leaving the profile's plane on its back: mirrored
+    @test volume(sweep(sq, [(:arc, (5, 0, 0), (0, -1, 0), (0, 0, 0), π / 2)])) ≈ 4 * 5 * π / 2
+    # mitred corners between lines (the volume is the area times the path's length), and a
+    # closed path
+    d = (cos(π / 3), 0.0, sin(π / 3))
+    s = sweep(sq, [(:line, (0, 0, 0), (0, 0, 10)), (:line, (0, 0, 10), (10d[1], 0.0, 10 + 10d[3]))])
+    @test isvalid(s) && volume(s) ≈ 80
+    s = sweep(sq, [(:line, (0, 0, 0), (0, 0, 10)), (:line, (0, 0, 10), (10, 0, 10)), (:line, (10, 0, 10), (10, 0, 0)), (:line, (10, 0, 0), (0, 0, 0))])
+    @test isvalid(s) && volume(s) ≈ 160 && !("start" in facenames(s))
+    @test_throws "start on the profile's plane" sweep(sq, [(:line, (0, 0, 1), (0, 0, 10))])
+    @test_throws "right angles" sweep(sq, [(:line, (0, 0, 0), (0, 5, 10))])
+    @test_throws "join end to end" sweep(sq, [(:line, (0, 0, 0), (0, 0, 10)), (:line, (0, 0, 11), (0, 0, 20))])
+    @test_throws "too tightly" sweep(sq, [(:arc, (0.5, 0, 0), (0, 1, 0), (0, 0, 0), π / 2)])
+    @test_throws "smoothly into and out of arcs" sweep(ring, [(:line, (0, 0, 0), (0, 0, 10)), (:arc, (5, 0, 10), (0, 0, 1), (0, 0, 10), π / 2)])
+end
+
 @testset "fillets where curved faces cross" begin
     xaxis = P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0))
     vcyl(r, h) = cylinder((0, 0, -h / 2), r, h)

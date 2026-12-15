@@ -25,4 +25,8 @@ Solids.revolve(p::Profile, angle::Real = 2π; kw...) = revolve(_pieces(p), angle
 Solids.revolve(r::Region, angle::Real = 2π; kw...) = revolve(_pieces(r.outer), angle; holes = [_pieces(h) for h in r.holes], tags = _tags(r), kw...)
 Solids.revolve(s::Sketch, angle::Real = 2π; kw...) = reduce(∪, (revolve(r, angle; kw...) for r in _regions(s)))
 
+Solids.sweep(p::Profile, path::AbstractVector; kw...) = sweep(_pieces(p), path; tags = [p.tags], kw...)
+Solids.sweep(r::Region, path::AbstractVector; kw...) = sweep(_pieces(r.outer), path; holes = [_pieces(h) for h in r.holes], tags = _tags(r), kw...)
+Solids.sweep(s::Sketch, path::AbstractVector; kw...) = reduce(∪, (sweep(r, path; kw...) for r in _regions(s)))
+
 end
