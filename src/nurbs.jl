@@ -251,9 +251,38 @@ function _facevolume(s::Solid, f::Face, S::NurbsSurface)
 end
 function _mesh!(tris, ix, s::Solid, f::Face, S::NurbsSurface, lps, n)
     m = n isa _Res ? n.n : n
-    # (straight along v between two profiles; curved through more, in each span)
-    nv = S.pv == 1 ? max(2, m ÷ 8) : max(8, m ÷ 4) * (length(unique(S.V)) - 1)
-    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), S.su / max(8, m ÷ 2), S.sv / nv, _nurbssign(S, lps) < 0)
+    du, dv = _nsteps(S, lps, n)
+    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), min(du, S.su / max(8, m ÷ 2)), min(dv, S.sv / max(2, m ÷ 8)), _nurbssign(S, lps) < 0)
+end
+# Mesh steps in the domain along u and v: turning at most 2π/n per step (as arcs do), and with
+# chords within the tolerance, by the patch's curvature across each direction (sampled over the
+# face's part of the domain).
+function _nsteps(S::NurbsSurface, lps, n)
+    m = n isa _Res ? n.n : n
+    tol = n isa _Res ? n.tol : 0.0
+    qs = [_at(p, t) for l in lps for p in l for t in (0.0, 0.5)]
+    (u0, u1), (v0, v1) = extrema(first, qs), extrema(last, qs)
+    K = 24
+    hu, hv = max(u1 - u0, 1e-9) / K, max(v1 - v0, 1e-9) / K
+    X(u, v) = _to3d(S, (u, v))
+    best = [Inf, Inf]
+    for i in 0:K, j in 0:K
+        u, v = u0 + i * hu, v0 + j * hv
+        x = X(u, v)
+        xu, xv = _sub(X(u + hu, v), X(u - hu, v)), _sub(X(u, v + hv), X(u, v - hv))
+        nrm = _cross(xu, xv)
+        _norm(nrm) > 0 || continue
+        nrm = _unit(nrm)
+        for (k, (h, d1, x2)) in enumerate(((hu, xu, _add(X(u + hu, v), X(u - hu, v))), (hv, xv, _add(X(u, v + hv), X(u, v - hv)))))
+            c = abs(_dot(_sub(x2, _mul(x, 2.0)), nrm)) / h^2      # |X''·n|
+            c > 1e-12 || continue
+            s = _norm(d1) / 2h                                     # |X'|
+            Δ = 2π * s / (m * c)
+            tol > 0 && (Δ = min(Δ, sqrt(8tol / c)))
+            best[k] = min(best[k], Δ)
+        end
+    end
+    (max(best[1], (u1 - u0) / 512), max(best[2], (v1 - v0) / 512))
 end
 
 # --- NURBS curves (a loft's edges along it) ------------------------------------------------------
