@@ -54,12 +54,18 @@ end
 _crange(C::Quartic3) = (true, 0.0, 2π)
 _period(sp::_Spine) = sp.b - sp.a
 _spt(sp::_Spine, t) = _cpoint(sp.C, sp.closed ? sp.a + mod(t - sp.a, _period(sp)) : t)
-# the point, first and second derivatives (central differences: the curves are smooth)
+# the point, first and second derivatives (fourth-order central differences: the curves are
+# smooth)
 function _spd(sp::_Spine, t)
-    h = 1e-4 * _period(sp) / 2π
-    x, xp, xm = _spt(sp, t), _spt(sp, t + h), _spt(sp, t - h)
-    x, _mul(_sub(xp, xm), 1 / 2h), _mul(_add(_sub(xp, _mul(x, 2.0)), xm), 1 / h^2)
+    h = 1e-3 * _period(sp) / 2π
+    x = _spt(sp, t)
+    p1, m1, p2, m2 = _spt(sp, t + h), _spt(sp, t - h), _spt(sp, t + 2h), _spt(sp, t - 2h)
+    d = _mul(_sub(_mul(_sub(p1, m1), 8.0), _sub(p2, m2)), 1 / 12h)
+    dd = _mul(_sub(_sub(_mul(_add(p1, m1), 16.0), _add(p2, m2)), _mul(x, 30.0)), 1 / 12h^2)
+    x, d, dd
 end
+# f'(t) by the fourth-order central difference
+_d4(f, t, h) = (8 * (f(t + h) - f(t - h)) - (f(t + 2h) - f(t - 2h))) / 12h
 # the parameter of the spine's point nearest to x: by Newton from the last point located if
 # x is next to it (kept if x is within the spine's reach, where a local nearest point is the
 # nearest), else from the nearest sample (every 16th first, then those about it)
@@ -148,9 +154,9 @@ function _cangle(C::Contact3, p::V3)
     C.dir * _spnear(C.sp, _sub(x, _mul(_normal_at(C.S, x), C.k)))
 end
 function _cpointd(C::Contact3, s)
-    h = 1e-5 * _period(C.sp) / 2π
-    p, q = _cpoint(C, s + h), _cpoint(C, s - h)
-    _cpoint(C, s), _mul(_sub(p, q), 1 / 2h)
+    h = 1e-3 * _period(C.sp) / 2π
+    p1, m1, p2, m2 = _cpoint(C, s + h), _cpoint(C, s - h), _cpoint(C, s + 2h), _cpoint(C, s - 2h)
+    _cpoint(C, s), _mul(_sub(_mul(_sub(p1, m1), 8.0), _sub(p2, m2)), 1 / 12h)
 end
 _crange(C::Contact3) = C.sp.closed ? (true, 0.0 + C.sp.a, C.sp.b) : (false, minmax(C.dir * C.sp.a, C.dir * C.sp.b)...)
 _oncurve(C::Contact3, p::V3, tol) = _norm(_sub(_cpoint(C, _cangle(C, p)), p)) <= tol
@@ -208,22 +214,29 @@ function _pframe(S::PipeSurface, t)
     b1 = _unit(_sub(d2, _mul(d1, _dot(d2, d1))))
     x, tn, d1, b1
 end
-# the frame and its derivatives along the spine (the frame at t ± h from the spine's Taylor
-# expansion there: no more evaluations of the spine)
+# the frame and its derivatives along the spine, by the chain rule through the projections
+# and normalizations (the surfaces' normals differentiated along the spine's tangent: their
+# normal fields are closed forms, so a tiny step is exact enough)
 function _pframed(S::PipeSurface, t)
     c, cp, cpp = _spd(S.sp, t)
-    fr(x, d) = begin
-        tn = _unit(d)
-        perp(v) = _sub(v, _mul(tn, _dot(v, tn)))
-        d1 = _unit(perp(_mul(_normal_at(S.S1, x), S.σ)))
-        d2 = perp(_mul(_normal_at(S.S2, x), S.σ))
-        d1, _unit(_sub(d2, _mul(d1, _dot(d2, d1))))
-    end
-    h = 1e-4 * _period(S.sp) / 2π
-    d1, b1 = fr(c, cp)
-    d1p, b1p = fr(_add(c, _add(_mul(cp, h), _mul(cpp, h^2 / 2))), _add(cp, _mul(cpp, h)))
-    d1m, b1m = fr(_add(c, _add(_mul(cp, -h), _mul(cpp, h^2 / 2))), _sub(cp, _mul(cpp, h)))
-    c, cp, cpp, d1, b1, _mul(_sub(d1p, d1m), 1 / 2h), _mul(_sub(b1p, b1m), 1 / 2h)
+    L = _norm(cp)
+    tn = _mul(cp, 1 / L)
+    tnp = _mul(_sub(cpp, _mul(tn, _dot(tn, cpp))), 1 / L)
+    ε = 1e-6 * (1 + _norm(c)) / L
+    # n(x) σ, and its derivative along c'
+    nd(T) = (v = _mul(_normal_at(T, c), S.σ);
+             vp = _mul(_sub(_normal_at(T, _add(c, _mul(cp, ε))), _normal_at(T, _sub(c, _mul(cp, ε)))), S.σ / 2ε);
+             (v, vp))
+    # the part across the tangent, and its derivative
+    across(v, vp) = (_sub(v, _mul(tn, _dot(v, tn))),
+                     _sub(_sub(vp, _mul(tnp, _dot(v, tn))), _mul(tn, _dot(vp, tn) + _dot(v, tnp))))
+    unitd(p, pp) = (n = _norm(p); u = _mul(p, 1 / n); (u, _mul(_sub(pp, _mul(u, _dot(u, pp))), 1 / n)))
+    d1, d1p = unitd(across(nd(S.S1)...)...)
+    q, qp = across(nd(S.S2)...)
+    r = _sub(q, _mul(d1, _dot(q, d1)))
+    rp = _sub(_sub(qp, _mul(d1p, _dot(q, d1))), _mul(d1, _dot(qp, d1) + _dot(q, d1p)))
+    b1, b1p = unitd(r, rp)
+    c, cp, cpp, d1, b1, d1p, b1p
 end
 function _unwrap(S::PipeSurface, t)
     S.sp.closed || return t
@@ -482,9 +495,8 @@ function _contact2d(S::PipeSurface, C::Contact3, t)
 end
 function _contact2dd(S::PipeSurface, C::Contact3, t)
     C.S === S.S1 && return (S.ρ * C.dir, 0.0)
-    h = 1e-5 * _period(S.sp) / 2π
     ts = C.dir * t
-    (S.ρ * C.dir, C.dir * S.r * (_pangle(S, ts + h) - _pangle(S, ts - h)) / 2h)
+    (S.ρ * C.dir, C.dir * S.r * _d4(x -> _pangle(S, x), ts, 1e-3 * _period(S.sp) / 2π))
 end
 # points of the tube within a box (seeds for tracing its meets): every 8th spine sample, at
 # 8 angles about it
@@ -533,12 +545,14 @@ end
 # ∫∫ F over a face's domain region, by Green: -∮ H du with H(u, v) = ∫₀ᵛ F(u, w) dw
 # (signed by the loops' turning; composite Gauss on each piece). F(u) gives the integrand
 # in v at u (so that what depends on u alone is computed once).
+# (fixed composite rules: the integrands are smooth, 4 panels across the band and 128 per
+# turn of a curve's parameter along it are well below 1e-10)
 function _pipegreen(F, lps)
-    H(u, v) = (f = F(u); v * _gauss(w -> f(w * v), 0.0, 1.0))
+    H(u, v) = (f = F(u); v * _gaussn(w -> f(w * v), 0.0, 1.0, 4))
     -sum(lps; init = 0.0) do l
         sum(l; init = 0.0) do p
             if _isgen(p)
-                return p.φ * _gaussconv(0.0, 1.0, max(8, ceil(Int, abs(p.φ) / (π / 16)))) do t
+                return p.φ * _gaussn(0.0, 1.0, max(8, ceil(Int, 128 * abs(p.φ) / 2π))) do t
                     τ = _tof(p, t)
                     x = _q(p.g, τ)
                     H(x[1], x[2]) * _dq(p.g, τ)[1]
