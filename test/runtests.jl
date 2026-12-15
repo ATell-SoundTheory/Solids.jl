@@ -739,6 +739,15 @@ end
         @test (Δ > 0) == adds && isapprox(Δ, meshvol(f) - meshvol(body); rtol = 0.01)
         @test area(f) < area(body)
     end
+    # booleans through the fillet's tube: halved (the T is symmetric), drilled, joined
+    T = fillet(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 2.0)
+    half = setdiff(T, box((-40, -40, -40), (0, 40, 40)))
+    @test isvalid(half) && volume(half) ≈ volume(T) / 2
+    @test any(f -> f.name == "fillet", half.faces)
+    drilled = setdiff(T, cylinder((7.0, 6.5, -20.0), 1.0, 40.0))
+    @test isvalid(drilled) && isapprox(volume(T) - volume(drilled), meshvol(T) - meshvol(drilled); rtol = 0.02)
+    joined = T ∪ box((-3, 5, 3), (3, 15, 9))
+    @test isvalid(joined) && isapprox(volume(joined) - volume(T), meshvol(joined) - meshvol(T); rtol = 0.01)
     @test_throws "too large" fillet(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 30.0)
     @test_throws "rounded, not bevelled" chamfer(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 1.0)
 end

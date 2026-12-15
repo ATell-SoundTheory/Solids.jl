@@ -37,7 +37,8 @@ end
 function _FaceData(s::Solid, f::Face)
     l2 = _loops2d(s, f)
     pts = [p for l in f.loops for e in l for p in _samples(s, e, 32)]
-    m = f.surface isa _RevSurface ? 0.01 * _uscale(f.surface) : 0.0
+    # (a tube's face bulges beyond its edges by up to its radius)
+    m = f.surface isa _RevSurface ? 0.01 * _uscale(f.surface) : f.surface isa PipeSurface ? f.surface.r : 0.0
     ur = f.surface isa _RevSurface ? extrema(p.a[1] for l in l2 for p in l) : (0.0, 0.0)
     if f.surface isa TorusSurface     # the tube may bulge beyond the face's edges
         S = f.surface
@@ -83,6 +84,7 @@ end
 function _locate3(fd::_FaceData, p::V3, tol)
     fd.surface isa PlaneSurface && return _locate(_to2d(_frame(fd.surface), p), fd.loops2, tol)
     fd.surface isa SphereSurface && return _locate(_proj(fd.surface, p), fd.loops2, tol)
+    fd.surface isa PipeSurface && return _locate(_pipe2d(fd.surface, p), fd.loops2, tol)
     best = :outside
     for q in _images(fd, p, tol)
         l = _locate(q, fd.loops2, tol)
@@ -486,6 +488,11 @@ function _lift(fd::_FaceData, p::Piece)
         t3 = _sub(_lift(fd, _q(p.g, τ + h * sign(p.φ))), _lift(fd, _q(p.g, τ - h * sign(p.φ))))
         _dot(_cross(_sub(a, C.c), t3), C.n) < 0 && (C = _withnormal(C, _mul(C.n, -1)))
         return (a, b, C)
+    end
+    if S isa PipeSurface   # straight on a tube: a cross section (u constant)
+        _, tn, d1, b1 = _pframe(S, p.a[1] / S.ρ)
+        n = _unit(_matv(S.Q, _cross(d1, b1)))
+        return (a, b, Circle3(_to3d(S, (p.a[1], 0.0)) |> x -> _sub(x, _mul(_matv(S.Q, d1), S.r)), p.b[2] > p.a[2] ? n : _mul(n, -1), S.r))
     end
     if S isa PlaneSurface
         _isarc(p) || return (a, b, nothing)

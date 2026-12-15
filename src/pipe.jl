@@ -8,20 +8,24 @@
 
 # a curve (a quartic or traced meet, in the frame of what holds it) with its parameter range
 # (a closed curve: one period) and samples for locating the nearest parameter
-struct _Spine
-    C::_Curve3
+struct _Spine{K<:_Curve3}
+    C::K
     closed::Bool
     a::Float64
     b::Float64
     ts::Vector{Float64}
     ps::Vector{V3}
+    step::Float64                          # the largest distance between samples
+    last::Base.RefValue{Tuple{V3,Float64}} # the last point located, and its parameter
 end
-function _Spine(C::_Curve3)
+function _Spine(C::K) where {K<:_Curve3}
     closed, a, b = _crange(C)
     N = 512
     ts = collect(range(a, b; length = N + 1))
     closed && pop!(ts)
-    _Spine(C, closed, a, b, ts, [_cpoint(C, t) for t in ts])
+    ps = [_cpoint(C, t) for t in ts]
+    step = maximum(k -> _norm(_sub(ps[k+1], ps[k])), 1:length(ps)-1)
+    _Spine{K}(C, closed, a, b, ts, ps, step, Ref(((Inf, Inf, Inf), 0.0)))
 end
 _crange(C::Quartic3) = (true, 0.0, 2π)
 _period(sp::_Spine) = sp.b - sp.a
@@ -32,10 +36,28 @@ function _spd(sp::_Spine, t)
     x, xp, xm = _spt(sp, t), _spt(sp, t + h), _spt(sp, t - h)
     x, _mul(_sub(xp, xm), 1 / 2h), _mul(_add(_sub(xp, _mul(x, 2.0)), xm), 1 / h^2)
 end
-# the parameter of the spine's point nearest to x (from the nearest sample, by Newton)
+# the parameter of the spine's point nearest to x (by Newton from the nearest sample: every
+# 16th first, then those about it)
 function _spnear(sp::_Spine, x::V3)
-    k = argmin(k -> _norm(_sub(sp.ps[k], x)), eachindex(sp.ps))
-    t = sp.ts[k]
+    # (distance and normal ask for the same point in turn)
+    lx, lt = sp.last[]
+    lx == x && return lt
+    t = begin
+        n = length(sp.ps)
+        d2(k) = (q = sp.ps[mod1(k, n)]; (q[1] - x[1])^2 + (q[2] - x[2])^2 + (q[3] - x[3])^2)
+        best, kb = Inf, 1
+        for k in 1:16:n
+            v = d2(k)
+            v < best && ((best, kb) = (v, k))
+        end
+        for k in kb-16:kb+16
+            (sp.closed || 1 <= k <= n) || continue
+            v = d2(k)
+            v < best && ((best, kb) = (v, k))
+        end
+        k = mod1(kb, n)
+        sp.ts[k]
+    end
     for _ in 1:30
         p, d, dd = _spd(sp, t)
         w = _sub(p, x)
@@ -46,6 +68,7 @@ function _spnear(sp::_Spine, x::V3)
         sp.closed || (t = clamp(t, sp.a, sp.b))
         abs(dt) < 1e-14 * _period(sp) && break
     end
+    sp.last[] = (x, t)
     t
 end
 _spmove(sp::_Spine, P, D, flip) = _Spine(_movecurve(sp.C, P, D, flip))
