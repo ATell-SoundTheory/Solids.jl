@@ -99,6 +99,13 @@ function _stepcurve!(w, s::Solid, e::Coedge, tol)
         c = _isellipse(C) ? _ent!(w, "ELLIPSE('',$ax,$(_sreal(C.r)),$(_sreal(C.r2)))") : _ent!(w, "CIRCLE('',$ax,$(_sreal(C.r)))")
         return c, e.k > 0
     end
+    if C isa Nurbs3     # as it is, running with the coedge if its parameter does
+        ks = unique(C.U)
+        c = _ent!(w, "(BOUNDED_CURVE() B_SPLINE_CURVE($(C.p),$(_slist([_spt!(w, q) for q in C.P])),.UNSPECIFIED.,.F.,.F.) " *
+                     "B_SPLINE_CURVE_WITH_KNOTS($(_slist([count(==(k), C.U) for k in ks])),$(_slist(_sreal.(ks))),.UNSPECIFIED.) " *
+                     "CURVE() GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_CURVE($(_slist(_sreal.(C.W)))) REPRESENTATION_ITEM(''))")
+        return c, C.dir * e.k > 0
+    end
     pts = _samples(s, e, _Res(16, tol))
     push!(pts, b)
     _stepbspline!(w, pts), true

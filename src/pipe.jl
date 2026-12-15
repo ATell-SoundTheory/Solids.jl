@@ -521,7 +521,7 @@ function _loops2d(s::Solid, f::Face, S::PipeSurface)
     [map(l) do e
         pa, pb = s.vertices[e.a], s.vertices[e.b]
         C = e.k == 0 ? nothing : s.circles[abs(e.k)]
-        if C isa Union{Traced3,Contact3}
+        if C isa Union{Traced3,Contact3,Nurbs3}
             t0 = _cangle(C, pa)
             _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
         else

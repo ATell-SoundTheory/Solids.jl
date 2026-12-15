@@ -5,14 +5,15 @@
     loft(sections) -> Solid
 
 The solid through closed profiles, each a pair `(pieces, at)` of segments and arcs (as for
-[`extrude`](@ref)) in the `xy` plane of the PGA3D motor `at`, in order. Two profiles with
-the same number of pieces are joined piece to piece by ruled faces (the profiles' pieces
-exact, the rulings straight): the second profile is matched to turn the same way as the
-first, starting at the piece nearest the first's start. The faces are named `start`, `end`
-(the profiles) and `side:k`.
+[`extrude`](@ref)) in the `xy` plane of the PGA3D motor `at`, in order. The profiles are
+matched piece to piece: each turning as the one before it does and starting where they
+correspond, all split at each other's corners (by fractions of their lengths). Two
+profiles are joined by ruled faces (straight between them); more by smooth faces through
+all of them (cubic between them, quadratic through three). The profiles' pieces are exact.
+The faces are named `start`, `end` (the first and last profiles) and `side:k`.
 """
 function loft(sections::AbstractVector)
-    length(sections) == 2 || throw(ArgumentError("a loft is through two profiles (more come later)"))
+    length(sections) >= 2 || throw(ArgumentError("a loft needs two profiles or more"))
     # (a whole circle as two halves: patches that close on themselves would need a periodic
     # domain)
     halves(pcs) = length(pcs) == 1 && _isarc(pcs[1]) && abs(pcs[1].φ) >= 2π - 1e-9 ?
@@ -20,23 +21,20 @@ function loft(sections::AbstractVector)
     profs = [([p for p in pcs], at === nothing ? PGA.translation(0.0, 0.0, 0.0) : at) for (pcs, at) in sections]
     profs = _matchprofiles(profs)
     profs = [(halves(pcs), at) for (pcs, at) in profs]
+    N = length(profs)
     n = length(profs[1][1])
     all(p -> length(p[1]) == n, profs) || throw(ArgumentError("the profiles need the same number of pieces"))
-    # the profiles in space: per piece its start and its points along it
     W(M, q) = _move(M, (q[1], q[2], 0.0))
-    starts(pr) = [W(pr[2], p.a) for p in pr[1]]
-    cen(pr) = (s = starts(pr); _mul(reduce(_add, (W(pr[2], _at(p, t)) for p in pr[1] for t in (0.0, 0.5))), 1 / (2n)))
-    c1, c2 = cen(profs[1]), cen(profs[2])
-    D = _sub(c2, c1)
-    _norm(D) > 1e-9 || throw(ArgumentError("the profiles must be apart"))
-    # the way a profile turns about D (from the normal of its plane and its 2D turning)
+    cen(pr) = _mul(reduce(_add, (W(pr[2], _at(p, t)) for p in pr[1] for t in (0.0, 0.5))), 1 / (2n))
+    cs = [cen(pr) for pr in profs]
+    for k in 1:N-1
+        _norm(_sub(cs[k+1], cs[k])) > 1e-9 || throw(ArgumentError("the profiles must be apart"))
+    end
+    D = _sub(cs[2], cs[1])
     turning(pr) = sign(_dot(_dir(pr[2], (0.0, 0.0, 1.0)), D)) * sign(_area2(pr[1]))
     rev(pcs) = [Piece(p.b, p.a, p.c, p.r, -p.φ) for p in reverse(pcs)]
-    # (matched: turning the same way and starting where they correspond)
-    # both turning counterclockwise about D (the end cap facing along D)
-    if turning(profs[1]) < 0
-        profs = [(rev(pr[1]), pr[2]) for pr in profs]
-    end
+    # all turning counterclockwise about the way from the first (the end cap facing on)
+    turning(profs[1]) < 0 && (profs = [(rev(pr[1]), pr[2]) for pr in profs])
     # spans: quadratic, enough for the widest arc's quarter turns
     m = maximum(_isarc(p) ? ceil(Int, abs(p.φ) / (π / 2) - 1e-9) : 1 for pr in profs for p in pr[1])
     U = [0.0, 0.0, 0.0]
@@ -44,6 +42,11 @@ function loft(sections::AbstractVector)
         push!(U, k / m, k / m)
     end
     append!(U, [1.0, 1.0, 1.0])
+    # through the profiles: at chord lengths of their centres, degree up to 3
+    q = min(3, N - 1)
+    vs = [0.0; cumsum([_norm(_sub(cs[k+1], cs[k])) for k in 1:N-1])]
+    vs ./= vs[end]
+    V, Vinv = _interpknots(vs, q)
     verts = V3[]
     vid(x) = (k = findfirst(y -> _norm(_sub(x, y)) <= 1e-9 * (1 + _norm(x)), verts); k === nothing ? (push!(verts, x); length(verts)) : k)
     curves = _Curve3[]
@@ -57,21 +60,47 @@ function loft(sections::AbstractVector)
         Coedge(a, b, length(curves))
     end
     E1 = [edge(profs[1], p) for p in profs[1][1]]
-    E2 = [edge(profs[2], p) for p in profs[2][1]]
+    EN = [edge(profs[N], p) for p in profs[N][1]]
+    # each piece's patch: the profiles' curves (homogeneous) interpolated across
+    patches = map(1:n) do k
+        cws = [_quadpiece(pr[1][k], pr[2], m) for pr in profs]
+        N == 2 && return NurbsSurface(2, 1, U, [0.0, 0.0, 1.0, 1.0], [cws[1][1] cws[2][1]], [cws[1][2] cws[2][2]])
+        nu = length(cws[1][1])
+        P = Matrix{V3}(undef, nu, N)
+        Wt = zeros(nu, N)
+        for i in 1:nu
+            H = [cws[s][2][i] .* [cws[s][1][i]...; 1.0] for s in 1:N]       # (w x, w y, w z, w)
+            C = Vinv * reduce(vcat, (h' for h in H))
+            for j in 1:N
+                Wt[i, j] = C[j, 4]
+                Wt[i, j] > 1e-9 || throw(ArgumentError("can't loft smoothly through these profiles"))
+                P[i, j] = (C[j, 1] / C[j, 4], C[j, 2] / C[j, 4], C[j, 3] / C[j, 4])
+            end
+        end
+        NurbsSurface(2, q, U, V, P, Wt)
+    end
+    # the edges along the loft: straight between two profiles, else the patches' first
+    # columns (shared by the neighbouring patches)
+    along = map(1:n) do k
+        a, b = E1[k].a, EN[k].a
+        N == 2 && return Coedge(a, b, 0)
+        S = patches[k]
+        push!(curves, Nurbs3(q, V, S.P[1, :], S.W[1, :], 1))
+        Coedge(a, b, length(curves))
+    end
     faces = Face[]
     for k in 1:n
-        P1, w1 = _quadpiece(profs[1][1][k], profs[1][2], m)
-        P2, w2 = _quadpiece(profs[2][1][k], profs[2][2], m)
-        S = NurbsSurface(2, 1, U, [0.0, 0.0, 1.0, 1.0], [P1 P2], [w1 w2])
-        e1, e2 = E1[k], E2[k]
-        loop = [e1, Coedge(e1.b, e2.b, 0), reverse(e2), Coedge(e2.a, e1.a, 0)]
-        push!(faces, Face(S, [loop], "side:$k"))
+        e1, e2 = E1[k], EN[k]
+        loop = [e1, reverse(along[mod1(k + 1, n)]), reverse(e2), along[k]]
+        loop[2] = Coedge(e1.b, e2.b, along[mod1(k + 1, n)].k)
+        loop[4] = Coedge(e2.a, e1.a, -along[k].k)
+        push!(faces, Face(patches[k], [loop], "side:$k"))
     end
-    n1, n2 = _dir(profs[1][2], (0.0, 0.0, 1.0)), _dir(profs[2][2], (0.0, 0.0, 1.0))
+    n1, nN = _dir(profs[1][2], (0.0, 0.0, 1.0)), _dir(profs[N][2], (0.0, 0.0, 1.0))
     _dot(n1, D) > 0 && (n1 = _mul(n1, -1.0))
-    _dot(n2, D) < 0 && (n2 = _mul(n2, -1.0))
+    _dot(nN, _sub(cs[N], cs[N-1])) < 0 && (nN = _mul(nN, -1.0))
     push!(faces, Face(PlaneSurface(_plane(n1, verts[E1[1].a])), [reverse!([reverse(e) for e in E1])], "start"))
-    push!(faces, Face(PlaneSurface(_plane(n2, verts[E2[1].a])), [E2], "end"))
+    push!(faces, Face(PlaneSurface(_plane(nN, verts[EN[1].a])), [EN], "end"))
     s = Solid(verts, curves, faces)
     problems = check(s)
     isempty(problems) || throw(ArgumentError("can't loft these profiles: " * join(first(problems, 3), "; ")))
@@ -79,42 +108,55 @@ function loft(sections::AbstractVector)
     s
 end
 
+# interpolation at the parameters vs by degree q: the knots (averaged) and the inverse of
+# the matrix of basis functions there
+function _interpknots(vs, q)
+    n = length(vs)
+    V = [zeros(q + 1); [sum(vs[j+1:j+q]) / q for j in 1:n-1-q]; ones(q + 1)]
+    A = zeros(n, n)
+    for (k, v) in enumerate(vs)
+        i = _nspan(V, q, v)
+        Nb, _ = _nbasisd(V, q, i, v)
+        A[k, i-q:i] = Nb
+    end
+    V, inv(A)
+end
+
 # Profiles made to correspond piece to piece: the second turning as the first does and
 # starting at the corner where points at the same fractions of their lengths are nearest
 # (a whole circle starting toward the other's first corner), then both split at each
 # other's corners (by fractions of length), so that they have the same pieces.
 function _matchprofiles(profs)
+    profs = copy(profs)
+    for k in 2:length(profs)
+        profs[k] = _matchto(profs[k-1], profs[k])
+    end
+    all = sort!(unique!(round.(reduce(vcat, (_fractions(pr[1]) for pr in profs)); digits = 12)))
+    [(_splitat(pr[1], all), pr[2]) for pr in profs]
+end
+# p2 matched to p1: turning the same way, starting where it fits best
+function _matchto(p1, p2)
     W(M, q) = _move(M, (q[1], q[2], 0.0))
-    p1, p2 = profs
     cen(pr) = _mul(reduce(_add, (W(pr[2], _at(p, t)) for p in pr[1] for t in (0.0, 0.5))), 1 / (2length(pr[1])))
     D = _sub(cen(p2), cen(p1))
     turning(pr) = sign(_dot(_dir(pr[2], (0.0, 0.0, 1.0)), D)) * sign(_area2(pr[1]))
     rev(pcs) = [Piece(p.b, p.a, p.c, p.r, -p.φ) for p in reverse(pcs)]
     turning(p2) == turning(p1) || (p2 = (rev(p2[1]), p2[2]))
     whole(pr) = length(pr[1]) == 1 && _isarc(pr[1][1]) && abs(pr[1][1].φ) >= 2π - 1e-9
-    # a whole circle starts toward the other profile's first corner
-    function aim(pr, toward::V3)
+    # a whole circle starts the way the other profile's start lies from its centre
+    function aim(pr, d::V3)
         p = pr[1][1]
         M = pr[2]
-        # the direction in the circle's plane (its frame's 2D coordinates)
-        o = W(M, p.c)
-        d = _sub(toward, o)
         x, y = _dot(d, _dir(M, (1.0, 0.0, 0.0))), _dot(d, _dir(M, (0.0, 1.0, 0.0)))
         hypot(x, y) < 1e-12 && return pr
         ([_arcpiece(p.c, p.r, atan(y, x), p.φ)], M)
     end
-    whole(p1) && !whole(p2) && (p1 = aim(p1, W(p2[2], p2[1][1].a)))
-    whole(p2) && !whole(p1) && (p2 = aim(p2, W(p1[2], p1[1][1].a)))
-    # the start of p2 that fits p1 best (points at the same fractions of length nearest)
-    if !whole(p2)
-        pts(pr, k) = (pcs = circshift(pr[1], -k); [W(pr[2], q) for q in _fracpoints(pcs, 48)])
-        q1 = pts(p1, 0)
-        k = argmin(k -> sum(_norm(_sub(a, b)) for (a, b) in zip(q1, pts(p2, k))), 0:length(p2[1])-1)
-        p2 = (circshift(p2[1], -k), p2[2])
-    end
-    f1, f2 = _fractions(p1[1]), _fractions(p2[1])
-    all = sort!(unique!(round.([f1; f2]; digits = 12)))
-    [( _splitat(p1[1], all), p1[2]), (_splitat(p2[1], all), p2[2])]
+    whole(p2) && return aim(p2, _sub(W(p1[2], p1[1][1].a), cen(p1)))
+    # (the start of p2 whose points at the same fractions of length are nearest)
+    pts(pr, k) = (pcs = circshift(pr[1], -k); [W(pr[2], q) for q in _fracpoints(pcs, 48)])
+    q1 = pts(p1, 0)
+    k = argmin(k -> sum(_norm(_sub(a, b)) for (a, b) in zip(q1, pts(p2, k))), 0:length(p2[1])-1)
+    (circshift(p2[1], -k), p2[2])
 end
 _plen(p::Piece) = _isarc(p) ? p.r * abs(p.φ) : _norm(_sub(p.b, p.a))
 # where a loop's pieces start, as fractions of its length

@@ -217,7 +217,7 @@ function _planeloop(s::Solid, S::PlaneSurface, l)
         a, b = _to2d(fr, s.vertices[e.a]), _to2d(fr, s.vertices[e.b])
         e.k == 0 && return _seg(a, b)
         C = _circle(s, e)
-        if C isa Union{Traced3,Contact3}
+        if C isa Union{Traced3,Contact3,Nurbs3}
             t0 = _cangle(C, s.vertices[e.a])
             q = _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
             return Piece(a, b, q.c, q.r, q.φ, q.g)
@@ -253,7 +253,7 @@ function _revloops(s::Solid, S::_RevSurface, loops)
         pieces = Piece[]
         for (j, e) in enumerate(l)
             q = s.vertices[e.b]
-            if e.k != 0 && _circle(s, e) isa Union{Quartic3,Traced3,Contact3}     # where cylinders cross, traced, or a fillet's
+            if e.k != 0 && _circle(s, e) isa Union{Quartic3,Traced3,Contact3,Nurbs3}     # where cylinders cross, traced, or a fillet's
                 C = _circle(s, e)
                 t0 = _cangle(C, s.vertices[e.a])
                 g = C isa Quartic3 ? _quart2(S, C) : _tr2(S, C)

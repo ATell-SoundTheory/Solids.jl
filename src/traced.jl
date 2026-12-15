@@ -191,6 +191,8 @@ function _tracecurves(S1, S2, lo::V3, hi::V3, tol)
     diag = _norm(_sub(hi, lo))
     inbox(x, m = 0.0) = all(k -> lo[k] - m <= x[k] <= hi[k] + m, 1:3)
     seeds = V3[]
+    # (a patch is evaluated a little beyond its edges, where it may fold: the curves end there)
+    inpatch(x) = all(S -> !(S isa NurbsSurface) || all(t -> -0.1 <= t <= 1.1, _nnear(S, x)[1:2]), (S1, S2))
     n = 14
     # (on a fillet's tube the meet is near points of the tube: those, not a grid of the box)
     P = S1 isa PipeSurface ? S1 : S2 isa PipeSurface ? S2 : nothing
@@ -201,14 +203,14 @@ function _tracecurves(S1, S2, lo::V3, hi::V3, tol)
         y = _ontoboth(S1, S2, x, 1e-12 * diag)
         # (where the surfaces are tangent they touch without crossing, as fillets and
         # chamfers do along a tangent chain: no curve divides the faces there)
-        y !== nothing && inbox(y, 0.01diag) && _norm(_cross(_normal_at(S1, y), _normal_at(S2, y))) >= 1e-4 && push!(seeds, y)
+        y !== nothing && inbox(y, 0.01diag) && inpatch(y) && _norm(_cross(_normal_at(S1, y), _normal_at(S2, y))) >= 1e-4 && push!(seeds, y)
     end
     comps = Tuple{Vector{V3},Bool}[]
     h0 = diag / 300
     near(x) = any(c -> any(p -> _norm(_sub(p, x)) <= 2h0, c[1]), comps)
     for s in seeds
         near(s) && continue
-        pts, closed = _traceone(S1, S2, s, h0, x -> inbox(x, 0.02diag), diag)
+        pts, closed = _traceone(S1, S2, s, h0, x -> inbox(x, 0.02diag) && inpatch(x), diag)
         push!(comps, (pts, closed))
     end
     comps

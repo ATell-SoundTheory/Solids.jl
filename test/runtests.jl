@@ -758,7 +758,30 @@ end
         pts, tris = triangulate(X; n = 512)
         @test isvalid(X) && isapprox(volume(X), sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6; rtol = 1e-5)
     end
-    @test_throws "two profiles" loft([(sq(2), nothing)])
+    @test_throws "two profiles or more" loft([(sq(2), nothing)])
+    # smooth through three circles: a surface of revolution whose radius is the quadratic
+    # through 2, 3, 1 (2 + 5v − 6v², z = 10v), passing through the middle circle
+    vase = loft([([circle2d((0, 0), 2)], nothing), ([circle2d((0, 0), 3)], up(5)), ([circle2d((0, 0), 1)], up(10))])
+    @test isvalid(vase) && volume(vase) ≈ 10π * (4 + 10 + 1 / 3 - 15 + 36 / 5)
+    S = first(f.surface for f in vase.faces if f.surface isa NurbsSurface)
+    @test maximum(abs(Solids._sdist(S, (3cos(t), 3sin(t), 5.0))) for t in range(0.1, π - 0.1; length = 9)) < 1e-12
+    # four mixed sections: the edges along the loft are curves (shared by the patches)
+    mixed = loft([(sq(2), nothing), ([circle2d((0, 0), 2.5)], up(4)), (sq(1.5), up(8)), ([circle2d((1, 0), 1)], up(12))])
+    pts, tris = triangulate(mixed; n = 512)
+    @test isvalid(mixed) && any(C -> C isa Solids.Nurbs3, mixed.circles) &&
+          isapprox(volume(mixed), sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6; rtol = 1e-3)
+    # cut across the patches, and along their seams (in the plane of the cut)
+    V(v) = 10π * (4v + 10v^2 + v^3 / 3 - 15v^4 + 36 / 5 * v^5)
+    @test volume(setdiff(vase, box((-5, -5, 6), (5, 5, 20)))) ≈ V(0.6)
+    half = setdiff(vase, box((-5, -5, 6), (5, 0, 20)))
+    @test isvalid(half) && volume(half) ≈ (V(0.6) + V(1)) / 2
+    @test volume(setdiff(loft([([circle2d((0, 0), 3)], nothing), ([circle2d((0, 0), 1)], up(6))]), box((-5, -5, -1), (5, 0, 20)))) ≈ 13π
+    for b in (box((-5, -5, 6), (5, 0, 20)), box((-5, -5, -1), (5, 0.3, 20)))
+        d, i = setdiff(mixed, b), intersect(mixed, b)
+        @test isvalid(d) && isvalid(i) && volume(d) + volume(i) ≈ volume(mixed)
+    end
+    step = sprint(io -> write_step(io, ["v" => vase, "h" => half]))
+    @test count("RATIONAL_B_SPLINE_SURFACE", step) == 4 && occursin("RATIONAL_B_SPLINE_CURVE", step)
 end
 
 @testset "sweeps" begin

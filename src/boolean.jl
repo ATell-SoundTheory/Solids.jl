@@ -37,6 +37,8 @@ end
 function _FaceData(s::Solid, f::Face)
     l2 = _loops2d(s, f)
     pts = [p for l in f.loops for e in l for p in _samples(s, e, 32)]
+    # (a NURBS patch may bulge beyond its edges, but stays within its control points' hull)
+    f.surface isa NurbsSurface && append!(pts, vec(f.surface.P))
     # (a tube's face bulges beyond its edges by up to its radius)
     m = f.surface isa _RevSurface ? 0.01 * _uscale(f.surface) : f.surface isa PipeSurface ? f.surface.r : 0.0
     ur = f.surface isa _RevSurface ? extrema(p.a[1] for l in l2 for p in l) : (0.0, 0.0)
@@ -270,8 +272,8 @@ function _hits(fd::_FaceData, K, tol)
     for pr in _probes(fd, K, tol), x in _probemeets(pr, fd.loops2, tol)
         push!(ts, _par(K, _lift(fd, x)))
     end
-    # an open traced curve may end inside the face (where it leaves the box of both faces)
-    K isa _TrK && !_periodic(K) && append!(ts, minmax(K.C.dir * K.C.ref.lo, K.C.dir * K.C.ref.hi))
+    # an open curve may end inside the face (a traced one where it leaves the box of both faces)
+    K isa _TrK && K.C isa Union{Traced3,Nurbs3} && !_periodic(K) && append!(ts, minmax(_crange(K.C)[2:3]...))
     keep(a, b) = _locate3(fd, _eval(K, (a + b) / 2), tol) != :outside
     if _periodic(K)
         ts = sort!(unique!(map(t -> mod(t, 2π), ts)))
@@ -391,7 +393,7 @@ function _curve(s::Solid, e::Coedge)
     a, b = s.vertices[e.a], s.vertices[e.b]
     e.k == 0 && return (_Line(a, _unit(_sub(b, a))), 0.0, _norm(_sub(b, a)))
     C = _circle(s, e)
-    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : C isa Union{Traced3,Contact3} ? _TrK(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
+    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : C isa Union{Traced3,Contact3,Nurbs3} ? _TrK(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
     θ = _par(K, a)
     (K, θ, θ + _sweep(s, e))
 end
@@ -436,9 +438,21 @@ function _boolean(A::Solid, B::Solid, op::Symbol)
             end
             continue
         end
-        for K in curves, (s1, s2) in _overlaps(_hits(FA[i], K, tol), _hits(FB[j], K, tol), _periodic(K))
-            append!(cutsA[i], _cutwrap(FA[i], K, s1, s2, tol))
-            append!(cutsB[j], _cutwrap(FB[j], K, s1, s2, tol))
+        for K in curves
+            # a traced meet along an edge of one face (a seam of a patch in the other's
+            # plane): that face is bounded there already, the other is cut by the edge
+            if K isa _TrK && K.C isa Traced3
+                ea, eb = _alongedges(A, fa, FA[i], K, tol), _alongedges(B, fb, FB[j], K, tol)
+                if !isempty(ea) || !isempty(eb)
+                    _cutbyedges!(cutsB[j], FB[j], A, ea, tol)
+                    _cutbyedges!(cutsA[i], FA[i], B, eb, tol)
+                    continue
+                end
+            end
+            for (s1, s2) in _overlaps(_hits(FA[i], K, tol), _hits(FB[j], K, tol), _periodic(K))
+                append!(cutsA[i], _cutwrap(FA[i], K, s1, s2, tol))
+                append!(cutsB[j], _cutwrap(FB[j], K, s1, s2, tol))
+            end
         end
     end
     keepA, keepB, flipB = _KEEP[op]
@@ -446,6 +460,54 @@ function _boolean(A::Solid, B::Solid, op::Symbol)
     _collect!(out, A, FA, cutsA, FB, keepA, false, tol)
     _collect!(out, B, FB, cutsB, FA, keepB, flipB, tol)
     _assemble(out, tol)
+end
+
+# the edges of a face along a traced curve, if the curve lies on the face's boundary
+function _alongedges(s::Solid, f::Face, fd::_FaceData, K, tol)
+    lo, hi = _periodic(K) ? (0.0, 2π) : minmax(K.C.dir * K.C.ref.lo, K.C.dir * K.C.ref.hi)
+    locs = [_locate3(fd, _eval(K, lo + (hi - lo) * w), tol) for w in range(0.02, 0.98; length = 17)]
+    on = count(==(:on), locs)
+    (on >= 3 && on == count(!=(:outside), locs)) || return Coedge[]
+    m = 1e3 * tol
+    filter([e for l in f.loops for e in l]) do e
+        C, s1, s2 = _curve(s, e)
+        any(range(0.1, 0.9; length = 9)) do w
+            x = _eval(C, s1 + w * (s2 - s1))
+            _norm(_sub(_eval(K, _par(K, x)), x)) <= m
+        end
+    end
+end
+# cut a face by the parts of edges of another solid that lie in it
+function _cutbyedges!(cuts, fd::_FaceData, s::Solid, es, tol)
+    m = 1e3 * tol
+    on(C, t) = abs(_sdist(fd.surface, _eval(C, t))) <= m
+    for e in es
+        C, s1, s2 = _curve(s, e)
+        ts = collect(range(s1, s2; length = 33))
+        oks = [on(C, t) for t in ts]
+        # the runs of samples on the face's surface, their ends found by bisection
+        runs = Tuple{Float64,Float64}[]
+        k = 1
+        while k <= length(ts)
+            oks[k] || (k += 1; continue)
+            k2 = k
+            while k2 < length(ts) && oks[k2+1]
+                k2 += 1
+            end
+            function edge(a, b)
+                for _ in 1:50
+                    c = (a + b) / 2
+                    on(C, c) ? (a = c) : (b = c)
+                end
+                a
+            end
+            push!(runs, minmax(k == 1 ? ts[1] : edge(ts[k], ts[k-1]), k2 == length(ts) ? ts[end] : edge(ts[k2], ts[k2+1])))
+            k = k2 + 1
+        end
+        for (a, b) in _overlaps(runs, _hits(fd, C, tol), _periodic(C))
+            append!(cuts, _cutwrap(fd, C, a, b, tol))
+        end
+    end
 end
 
 # An edge of a result face in space: end points and, for arcs, the circle (counterclockwise
