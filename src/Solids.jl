@@ -18,7 +18,7 @@ export box, prism, cylinder, sphere, cone, torus, extrude, revolve, segment2d, a
 export faces, nfaces, nvertices, nedges, plane, loops, points
 export volume, area, centroid, boundingbox, shells, nsolids, euler_characteristic, genus, check
 export transform, translate, rotate, mirror
-export fillet, chamfer
+export fillet, chamfer, hollow
 export triangulate, facetriangles, facenormal, wireframe, write_stl, write_step
 export facename, facenames, edgename, edgenames, edges, Model, Feature, param!, feature!, edit!, suppress!, remove!, rebuild!, apply!, body, bodies, placement
 
@@ -38,5 +38,6 @@ include("fillet.jl")
 include("mesh.jl")
 include("model.jl")
 include("step.jl")
+include("shell.jl")
 
 end

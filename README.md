@@ -99,6 +99,10 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   (planes, cylinders, cones, spheres, tori: the rims of holes and bosses, turned parts); the
   fillet is the circle tangent to both faces' meridians. Outside edges are cut back and inside edges filled, by booleans with a prism
   along the edge or a revolved section; where fillets meet, the corner is their overlap.
+- **Shells**: `hollow(s, t; open = faces)` hollows a solid to walls of thickness `t`, open
+  at the named faces: every face moves inward (planes along their normal, curved faces to
+  another radius) and meets its neighbours in sharp edges. The edges must be lines, circles
+  or ellipses, and the walls thinner than the rounded faces they shrink.
 - **Models**: `Model`, `param!`, `feature!` (ops `:new`, `:join`, `:cut`, `:intersect`, and
   `:modify` for changes in place such as fillets),
   `edit!`, `suppress!`, `remove!`, `rebuild!`, `body`, `bodies`; failing features are

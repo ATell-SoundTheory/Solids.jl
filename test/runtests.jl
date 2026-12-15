@@ -721,6 +721,34 @@ end
     @test volume(revolve(sk; axis = ((0, -1), (1, 0)))) > 0
 end
 
+@testset "hollow" begin
+    h = hollow(box((0, 0, 0), (40, 30, 20)), 2.0; open = ["+z"])
+    @test isvalid(h) && volume(h) ≈ 40 * 30 * 20 - 36 * 26 * 18
+    c = cylinder((0, 0, 0), 10.0, 20.0)
+    @test volume(hollow(c, 1.0; open = ["top"])) ≈ 2000π - 81π * 19
+    closed = hollow(c, 1.0)                                       # a closed void
+    @test isvalid(closed) && volume(closed) ≈ 2000π - 81π * 18 && nsolids(closed) == 1
+    @test volume(hollow(sphere((0, 0, 0), 10.0), 1.0)) ≈ 4π / 3 * (1000 - 729)
+    # a filleted edge (cylinder), a hole (it grows), a frustum, a rounded rim (torus)
+    f = fillet(box((0, 0, 0), (40, 30, 20)), ["+x|+y"], 5.0)
+    @test volume(hollow(f, 2.0; open = ["+z"])) ≈ volume(f) - (36 * 26 * 18 - (9 - 9π / 4) * 18)
+    k = setdiff(box((0, 0, 0), (40, 30, 10)), cylinder((20, 15, -1), 5.0, 12.0))
+    @test volume(hollow(k, 1.0; open = ["+z"])) ≈ volume(k) - (38 * 28 * 9 - 36π * 9)
+    fr = hollow(cone(10, 5, 10), 1.0; open = ["top"])
+    ρ0 = 10 - 1 / cos(atan(0.5))
+    @test isvalid(fr) && volume(fr) ≈ volume(cone(10, 5, 10)) - π * 9 / 3 * ((ρ0 - 0.5)^2 + (ρ0 - 0.5) * (ρ0 - 5) + (ρ0 - 5)^2)
+    @test isvalid(hollow(fillet(c, ["side|top"], 3.0), 1.0; open = ["bottom"]))
+    # an L (inside corner), and an elliptic edge
+    @test isvalid(hollow(setdiff(box((0, 0, 0), (40, 30, 20)), box((10, -1, 10), (41, 31, 21))), 2.0; open = ["-x"]))
+    el = setdiff(box((-20, -20, 0), (20, 20, 10)), rotate(cylinder((0, 0, -20), 5.0, 40.0), P3.Line(P3.Point(0, 0, 5), P3.Point(1, 0, 5)), 0.4))
+    @test isvalid(hollow(el, 1.0; open = ["+z"]))
+    # what can't be hollowed says why
+    @test_throws "thicker than the radius" hollow(f, 6.0; open = ["+z"])
+    @test_throws "curved surfaces cross" hollow(cylinder((0, 0, -3), 1.0, 6.0) ∪ rotate(cylinder((0, 0, -3), 0.7, 6.0), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), π / 2), 0.1)
+    @test_throws "too thick" hollow(box((0, 0, 0), (4, 4, 4)), 2.5; open = ["+z"])
+    @test_throws "no face named" hollow(c, 1.0; open = ["nope"])
+end
+
 @testset "STEP export" begin
     # read back by OpenCASCADE (through gmsh): the same solids, volumes and areas
     function occt_step(x)
