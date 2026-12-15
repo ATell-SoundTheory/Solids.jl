@@ -192,8 +192,11 @@ function _tracecurves(S1, S2, lo::V3, hi::V3, tol)
     inbox(x, m = 0.0) = all(k -> lo[k] - m <= x[k] <= hi[k] + m, 1:3)
     seeds = V3[]
     n = 14
-    for i in 0:n, j in 0:n, k in 0:n
-        x = _add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3])))
+    # (on a fillet's tube the meet is near points of the tube: those, not a grid of the box)
+    P = S1 isa PipeSurface ? S1 : S2 isa PipeSurface ? S2 : nothing
+    starts = P === nothing ? [_add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3]))) for k in 0:n, j in 0:n, i in 0:n] :
+             _tubepoints(P, lo, hi)     # (the grid in the order it always had: i slowest)
+    for x in starts
         y = _ontoboth(S1, S2, x, 1e-12 * diag)
         # (where the surfaces are tangent they touch without crossing, as fillets and
         # chamfers do along a tangent chain: no curve divides the faces there)
@@ -396,8 +399,9 @@ function _q(g::_Tr2, t)
     g.S isa _RevSurface ? (q[1] + g.shift, q[2]) : q
 end
 function _q0(g::_Tr2, t)
-    X = _cpoint(g.C, t)
     S = g.S
+    S isa PipeSurface && g.C isa Contact3 && g.C.sp === S.sp && return _contact2d(S, g.C, t)
+    X = _cpoint(g.C, t)
     S isa PlaneSurface && return _to2d(_frame(S), X)
     S isa SphereSurface && return _proj(S, X)
     S isa PipeSurface && return _pipe2d(S, X)
@@ -418,22 +422,29 @@ end
 function _dq(g::_Tr2, t)
     d = get(g.dmemo, t, nothing)
     d === nothing || return d
+    if g.S isa PipeSurface && g.C isa Contact3 && g.C.sp === g.S.sp
+        d = _contact2dd(g.S, g.C, t)
+        length(g.dmemo) < 100_000 && (g.dmemo[t] = d)
+        return d
+    end
     X, Xd = _cpointd(g.C, t)
     d = _dmap(g.S, X, Xd)
     length(g.dmemo) < 100_000 && (g.dmemo[t] = d)
     d
 end
 _dmap(S::PlaneSurface, X, Xd) = _dir2d(_frame(S), Xd)
+# t from the foot condition (c(t) - x)·c'(t) = 0, φ from the frame (which turns with t)
 function _dmap(S::PipeSurface, X, Xd)
-    h = 1e-6 * S.r / max(_norm(Xd), 1e-300)
-    a, b = _pipe2d(S, _add(X, _mul(Xd, h))), _pipe2d(S, _sub(X, _mul(Xd, h)))
-    du = a[1] - b[1]
-    # (across the point where u wraps, a period apart)
-    if S.sp.closed
-        P = S.ρ * _period(S.sp)
-        du = mod(du + P / 2, P) - P / 2
-    end
-    (du / 2h, (a[2] - b[2]) / 2h)
+    x, xd = _plocal(S, X), _mattv(S.Q, Xd)
+    t = _spnear(S.sp, x)
+    c, cp, cpp, d1, b1, d1p, b1p = _pframed(S, t)
+    w = _sub(x, c)
+    dt = _dot(xd, cp) / (_dot(cp, cp) - _dot(w, cpp))
+    dw = _sub(xd, _mul(cp, dt))
+    a, b = _dot(w, d1), _dot(w, b1)
+    ad = _dot(dw, d1) + _dot(w, d1p) * dt
+    bd = _dot(dw, b1) + _dot(w, b1p) * dt
+    (S.ρ * dt, S.r * (a * bd - b * ad) / (a^2 + b^2))
 end
 function _dmap(S::_RevSurface, X, Xd)
     w = _radial(S, X)

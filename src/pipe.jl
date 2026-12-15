@@ -16,6 +16,7 @@ struct _Spine{K<:_Curve3}
     ts::Vector{Float64}
     ps::Vector{V3}
     step::Float64                          # the largest distance between samples
+    reach::Float64                         # within it of the spine, the nearest point is unique
     last::Base.RefValue{Tuple{V3,Float64}} # the last point located, and its parameter
 end
 function _Spine(C::K) where {K<:_Curve3}
@@ -25,7 +26,30 @@ function _Spine(C::K) where {K<:_Curve3}
     closed && pop!(ts)
     ps = [_cpoint(C, t) for t in ts]
     step = maximum(k -> _norm(_sub(ps[k+1], ps[k])), 1:length(ps)-1)
-    _Spine{K}(C, closed, a, b, ts, ps, step, Ref(((Inf, Inf, Inf), 0.0)))
+    _Spine{K}(C, closed, a, b, ts, ps, step, _reach(ps, closed), Ref(((Inf, Inf, Inf), 0.0)))
+end
+# a lower bound of the spine's reach (its tubular neighbourhood): the least radius of
+# curvature, and half the least distance between parts of it more than half a turn of that
+# radius apart along it (with a margin for the sampling)
+function _reach(ps::Vector{V3}, closed::Bool)
+    n = length(ps)
+    R = Inf
+    for k in (closed ? (1:n) : (2:n-1))
+        a, b, c = ps[mod1(k - 1, n)], ps[k], ps[mod1(k + 1, n)]
+        x, y, z = _norm(_sub(b, a)), _norm(_sub(c, b)), _norm(_sub(c, a))
+        w = _norm(_cross(_sub(b, a), _sub(c, a)))
+        w > 0 && (R = min(R, x * y * z / 2w))
+    end
+    arc = [0.0; cumsum([_norm(_sub(ps[mod1(k + 1, n)], ps[k])) for k in 1:n])]
+    L = arc[end]
+    D = Inf
+    for i in 1:n, j in i+1:n
+        along = arc[j] - arc[i]
+        closed && (along = min(along, L - along))
+        along > π * R / 2 || continue
+        D = min(D, _norm(_sub(ps[i], ps[j])))
+    end
+    0.9 * min(R, D / 2)
 end
 _crange(C::Quartic3) = (true, 0.0, 2π)
 _period(sp::_Spine) = sp.b - sp.a
@@ -36,13 +60,26 @@ function _spd(sp::_Spine, t)
     x, xp, xm = _spt(sp, t), _spt(sp, t + h), _spt(sp, t - h)
     x, _mul(_sub(xp, xm), 1 / 2h), _mul(_add(_sub(xp, _mul(x, 2.0)), xm), 1 / h^2)
 end
-# the parameter of the spine's point nearest to x (by Newton from the nearest sample: every
-# 16th first, then those about it)
+# the parameter of the spine's point nearest to x: by Newton from the last point located if
+# x is next to it (kept if x is within the spine's reach, where a local nearest point is the
+# nearest), else from the nearest sample (every 16th first, then those about it)
 function _spnear(sp::_Spine, x::V3)
     # (distance and normal ask for the same point in turn)
     lx, lt = sp.last[]
     lx == x && return lt
-    t = begin
+    if _norm(_sub(lx, x)) < 0.25 * sp.reach
+        t = _spnewton(sp, x, lt)
+        if _norm(_sub(_spt(sp, t), x)) < sp.reach
+            sp.last[] = (x, t)
+            return t
+        end
+    end
+    t = _spnewton(sp, x, _spsample(sp, x))
+    sp.last[] = (x, t)
+    t
+end
+function _spsample(sp::_Spine, x::V3)
+    begin
         n = length(sp.ps)
         d2(k) = (q = sp.ps[mod1(k, n)]; (q[1] - x[1])^2 + (q[2] - x[2])^2 + (q[3] - x[3])^2)
         best, kb = Inf, 1
@@ -58,6 +95,8 @@ function _spnear(sp::_Spine, x::V3)
         k = mod1(kb, n)
         sp.ts[k]
     end
+end
+function _spnewton(sp::_Spine, x::V3, t)
     for _ in 1:30
         p, d, dd = _spd(sp, t)
         w = _sub(p, x)
@@ -68,7 +107,6 @@ function _spnear(sp::_Spine, x::V3)
         sp.closed || (t = clamp(t, sp.a, sp.b))
         abs(dt) < 1e-14 * _period(sp) && break
     end
-    sp.last[] = (x, t)
     t
 end
 _spmove(sp::_Spine, P, D, flip) = _Spine(_movecurve(sp.C, P, D, flip))
@@ -170,6 +208,23 @@ function _pframe(S::PipeSurface, t)
     b1 = _unit(_sub(d2, _mul(d1, _dot(d2, d1))))
     x, tn, d1, b1
 end
+# the frame and its derivatives along the spine (the frame at t ± h from the spine's Taylor
+# expansion there: no more evaluations of the spine)
+function _pframed(S::PipeSurface, t)
+    c, cp, cpp = _spd(S.sp, t)
+    fr(x, d) = begin
+        tn = _unit(d)
+        perp(v) = _sub(v, _mul(tn, _dot(v, tn)))
+        d1 = _unit(perp(_mul(_normal_at(S.S1, x), S.σ)))
+        d2 = perp(_mul(_normal_at(S.S2, x), S.σ))
+        d1, _unit(_sub(d2, _mul(d1, _dot(d2, d1))))
+    end
+    h = 1e-4 * _period(S.sp) / 2π
+    d1, b1 = fr(c, cp)
+    d1p, b1p = fr(_add(c, _add(_mul(cp, h), _mul(cpp, h^2 / 2))), _add(cp, _mul(cpp, h)))
+    d1m, b1m = fr(_add(c, _add(_mul(cp, -h), _mul(cpp, h^2 / 2))), _sub(cp, _mul(cpp, h)))
+    c, cp, cpp, d1, b1, _mul(_sub(d1p, d1m), 1 / 2h), _mul(_sub(b1p, b1m), 1 / 2h)
+end
 function _unwrap(S::PipeSurface, t)
     S.sp.closed || return t
     T = _period(S.sp)
@@ -210,8 +265,12 @@ _offset(S::PipeSurface, d) = (r = S.r - S.sense * d; r > 0 || _thin(); PipeSurfa
 _coincident(A::PipeSurface, B::PipeSurface, tol) =
     A.sp === B.sp && abs(A.r - B.r) <= tol && A.Q == B.Q && A.T == B.T ? (A.sense == B.sense ? :same : :opposite) : nothing
 _meet(A::PipeSurface, B::Surface, tol) = _unsupported("a fillet tube")
+# tubes about one spine (a fillet and its offset in a shell) do not meet, or are one
+function _meet(A::PipeSurface, B::PipeSurface, tol)
+    A.sp === B.sp && A.Q == B.Q && A.T == B.T || _unsupported("a fillet tube")
+    abs(A.r - B.r) <= tol ? :coincident : []
+end
 _meet(B::Surface, A::PipeSurface, tol) = _unsupported("a fillet tube")
-_meet(A::PipeSurface, B::PipeSurface, tol) = _unsupported("a fillet tube")
 
 # where the ray p + s d meets the tube (s > 0 and not): sign changes of the distance to the
 # spine less r, sampled at r/8 within the tube's box, refined by bisection
@@ -415,6 +474,35 @@ function _meridiancross(Ci::Contact3, S::_RevSurface, m::V3, sp::_Spine)
     throw(ArgumentError("can't round this edge: its face's seam doesn't meet the fillet"))
 end
 
+# a contact curve in its tube's domain: at the spine's parameter, on the edge of the band
+# (φ = 0 for the first face's, the band's angle for the second's)
+function _contact2d(S::PipeSurface, C::Contact3, t)
+    ts = C.dir * t
+    (S.ρ * _unwrap(S, ts), C.S === S.S1 ? 0.0 : S.r * _pangle(S, ts))
+end
+function _contact2dd(S::PipeSurface, C::Contact3, t)
+    C.S === S.S1 && return (S.ρ * C.dir, 0.0)
+    h = 1e-5 * _period(S.sp) / 2π
+    ts = C.dir * t
+    (S.ρ * C.dir, C.dir * S.r * (_pangle(S, ts + h) - _pangle(S, ts - h)) / 2h)
+end
+# points of the tube within a box (seeds for tracing its meets): every 8th spine sample, at
+# 8 angles about it
+function _tubepoints(S::PipeSurface, lo::V3, hi::V3)
+    out = V3[]
+    m = S.r
+    for k in 1:8:length(S.sp.ts)
+        c, _, d1, b1 = _pframe(S, S.sp.ts[k])
+        cw = _pworld(S, c)
+        all(j -> lo[j] - 2m <= cw[j] <= hi[j] + 2m, 1:3) || continue
+        for i in 0:7
+            φ = 2π * i / 8
+            push!(out, _pworld(S, _add(c, _mul(_add(_mul(d1, cos(φ)), _mul(b1, sin(φ))), S.r))))
+        end
+    end
+    out
+end
+
 # --- tube faces in their domain: loops, measures, meshes ---------------------------------------------
 
 function _loops2d(s::Solid, f::Face, S::PipeSurface)
@@ -432,18 +520,21 @@ function _loops2d(s::Solid, f::Face, S::PipeSurface)
 end
 
 # the domain map's Jacobian |P_u × P_v| and the space point and outward normal at (u, v)
+# P(u, v) = c(t) + r (cos φ d1 + sin φ b1) with t = u/ρ, φ = v/r
 function _pjac(S::PipeSurface, u, v)
-    h = 1e-5 * S.r
-    pu = _mul(_sub(_to3d(S, (u + h, v)), _to3d(S, (u - h, v))), 1 / 2h)
-    pv = _mul(_sub(_to3d(S, (u, v + h)), _to3d(S, (u, v - h))), 1 / 2h)
-    x = _to3d(S, (u, v))
-    n = _cross(pu, pv)
-    x, n
+    c, cp, _, d1, b1, d1p, b1p = _pframed(S, u / S.ρ)
+    φ = v / S.r
+    cφ, sφ = cos(φ), sin(φ)
+    x = _add(c, _mul(_add(_mul(d1, cφ), _mul(b1, sφ)), S.r))
+    pu = _mul(_add(cp, _mul(_add(_mul(d1p, cφ), _mul(b1p, sφ)), S.r)), 1 / S.ρ)
+    pv = _add(_mul(d1, -sφ), _mul(b1, cφ))
+    _matv(S.Q, x) |> y -> _add(y, S.T), _matv(S.Q, _cross(pu, pv))
 end
 # ∫∫ F over a face's domain region, by Green: -∮ H du with H(u, v) = ∫₀ᵛ F(u, w) dw
-# (signed by the loops' turning; composite Gauss on each piece)
+# (signed by the loops' turning; composite Gauss on each piece). F(u) gives the integrand
+# in v at u (so that what depends on u alone is computed once).
 function _pipegreen(F, lps)
-    H(u, v) = v * _gauss(w -> F(u, w * v), 0.0, 1.0)
+    H(u, v) = (f = F(u); v * _gauss(w -> f(w * v), 0.0, 1.0))
     -sum(lps; init = 0.0) do l
         sum(l; init = 0.0) do p
             if _isgen(p)
@@ -465,14 +556,23 @@ function _pipesign(S::PipeSurface, lps)
     x, n = _pjac(S, q[1], q[2] + 1e-3 * S.r)
     _dot(n, _normal_at(S, x)) > 0 ? 1.0 : -1.0
 end
-_facearea(s::Solid, f::Face, S::PipeSurface) = (lps = _loops2d(s, f); _pipesign(S, lps) * _pipegreen((u, v) -> _norm(_pjac(S, u, v)[2]), lps))
+# the point and P_u × P_v at (u, v) for all v, from the frame at u
+function _pjacat(S::PipeSurface, u)
+    c, cp, _, d1, b1, d1p, b1p = _pframed(S, u / S.ρ)
+    v -> begin
+        φ = v / S.r
+        cφ, sφ = cos(φ), sin(φ)
+        x = _add(c, _mul(_add(_mul(d1, cφ), _mul(b1, sφ)), S.r))
+        pu = _mul(_add(cp, _mul(_add(_mul(d1p, cφ), _mul(b1p, sφ)), S.r)), 1 / S.ρ)
+        pv = _add(_mul(d1, -sφ), _mul(b1, cφ))
+        _pworld(S, x), _matv(S.Q, _cross(pu, pv))
+    end
+end
+_facearea(s::Solid, f::Face, S::PipeSurface) = (lps = _loops2d(s, f); _pipesign(S, lps) * _pipegreen(u -> (J = _pjacat(S, u); v -> _norm(J(v)[2])), lps))
 function _facevolume(s::Solid, f::Face, S::PipeSurface)
     lps = _loops2d(s, f)
     σ = _pipesign(S, lps)
-    σ * _pipegreen(lps) do u, v
-        x, n = _pjac(S, u, v)
-        σ * _dot(x, n)
-    end / 3
+    σ * _pipegreen(u -> (J = _pjacat(S, u); v -> (xn = J(v); σ * _dot(xn[1], xn[2]))), lps) / 3
 end
 
 # vertical strips of the domain between the boundary pieces, as on surfaces of revolution
