@@ -748,10 +748,10 @@ end
     @test isvalid(drilled) && isapprox(volume(T) - volume(drilled), meshvol(T) - meshvol(drilled); rtol = 0.02)
     joined = T ∪ box((-3, 5, 3), (3, 15, 9))
     @test isvalid(joined) && isapprox(volume(joined) - volume(T), meshvol(joined) - meshvol(T); rtol = 0.01)
-    # in STEP: the tube's faces as B-spline surfaces (checked against OCCT by hand: volumes
-    # within 1e-6)
+    # in STEP: the tube's faces as rational B-spline surfaces, exact arcs around (checked
+    # against OCCT by hand: volumes within 4e-7, the surfaces within 5e-8 of the tube)
     st = sprint(io -> write_step(io, ["T" => T]))
-    @test count("B_SPLINE_SURFACE_WITH_KNOTS", st) == 4 && count("ADVANCED_FACE", st) == length(T.faces)
+    @test count("RATIONAL_B_SPLINE_SURFACE", st) == 4 && count("ADVANCED_FACE", st) == length(T.faces)
     # hollowed: the inside is the inner T with the fillet 1 larger on its inside corners
     hT = hollow(T, 1.0)
     @test isvalid(hT) && volume(hT) ≈ volume(T) - volume(fillet(vcyl(9, 58) ∪ hcyl(5, 58), "side|side", 3.0))

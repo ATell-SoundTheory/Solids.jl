@@ -94,9 +94,12 @@ function _stepcurve!(w, s::Solid, e::Coedge, tol)
     _stepbspline!(w, pts), true
 end
 
-# A fillet's tube has no STEP surface type: a bicubic B-spline surface through a grid of its
-# points over the face's range in its domain (and a little beyond), each way at parameters
-# spaced as the domain is. Its normal is the parameters' cross product.
+# A fillet's tube has no STEP surface type: a rational B-spline surface, quadratic around the
+# tube (its cross sections exact arcs, in pieces of at most a quarter turn) and cubic along it
+# (the arcs' control points interpolated through cross sections at u spaced as the domain is),
+# over the face's range in its domain and a little beyond. The weights depend on the angle
+# of the pieces only: the same for every cross section, so interpolating the points is
+# interpolating the weighted points. Its normal is the parameters' cross product.
 function _steppipe!(w, s::Solid, f::Face)
     S = f.surface::PipeSurface
     lps = _loops2d(s, f)
@@ -104,18 +107,29 @@ function _steppipe!(w, s::Solid, f::Face)
     (u0, u1), (v0, v1) = extrema(first, qs), extrema(last, qs)
     mu, mv = 0.01 * (u1 - u0) + 1e-6 * S.r, 0.02 * (v1 - v0) + 1e-6 * S.r
     us = range(u0 - mu, u1 + mu; length = clamp(ceil(Int, (u1 - u0) / (0.15 * S.r)), 16, 256))
-    vs = range(v0 - mv, v1 + mv; length = clamp(ceil(Int, (v1 - v0) / (0.15 * S.r)), 8, 64))
-    Q = [_to3d(S, (u, v)) for u in us, v in vs]
+    φ0, φ1 = (v0 - mv) / S.r, (v1 + mv) / S.r
+    m = max(1, ceil(Int, (φ1 - φ0) / (π / 2) - 1e-9))     # arcs of at most a quarter turn
+    δ = (φ1 - φ0) / m
+    ws = [isodd(j) ? 1.0 : cos(δ / 2) for j in 1:2m+1]
+    # each cross section's arc: the ends of the pieces and their tangents' meets
+    function arc(u)
+        c, _, d1, b1 = _pframe(S, u / S.ρ)
+        e(φ, ρ) = _pworld(S, _add(c, _mul(_add(_mul(d1, cos(φ)), _mul(b1, sin(φ))), ρ)))
+        [isodd(j) ? e(φ0 + (j - 1) ÷ 2 * δ, S.r) : e(φ0 + (j - 1) / 2 * δ, S.r / cos(δ / 2)) for j in 1:2m+1]
+    end
+    A = reduce(hcat, [arc(u) for u in us])                   # (2m + 1) × (number of sections)
     Uu, Pu = _interpgrid(length(us))
-    Uv, Pv = _interpgrid(length(vs))
-    # control points: the grid through the inverse interpolation matrices both ways
-    Cx = [Pu * [Q[i, j][k] for i in axes(Q, 1), j in axes(Q, 2)] * Pv' for k in 1:3]
-    rows = [_slist([_spt!(w, (Cx[1][i, j], Cx[2][i, j], Cx[3][i, j])) for j in axes(Q, 2)]) for i in axes(Q, 1)]
-    ku, kv = unique(Uu), unique(Uv)
-    mult(U, ks) = [count(==(k), U) for k in ks]
-    surf = _ent!(w, "B_SPLINE_SURFACE_WITH_KNOTS('',3,3,$(_slist(rows)),.UNSPECIFIED.,.F.,.F.,.F.,$(_slist(mult(Uu, ku))),$(_slist(mult(Uv, kv))),$(_slist(_sreal.(ku))),$(_slist(_sreal.(kv))),.UNSPECIFIED.)")
-    um, vm = (u0 + u1) / 2, (v0 + v1) / 2
-    x, n = _pjac(S, um, vm)
+    C = [Pu * [A[j, i][k] for i in axes(A, 2)] for j in axes(A, 1), k in 1:3]
+    rows = [_slist([_spt!(w, (C[j, 1][i], C[j, 2][i], C[j, 3][i])) for j in axes(A, 1)]) for i in axes(A, 2)]
+    ku = unique(Uu)
+    kv = [φ0 + δ * k for k in 0:m]
+    mu_ = [count(==(k), Uu) for k in ku]
+    mv_ = [3; fill(2, m - 1); 3]
+    wrows = _slist([_slist(_sreal.(ws)) for _ in axes(A, 2)])
+    surf = _ent!(w, "(BOUNDED_SURFACE() B_SPLINE_SURFACE(3,2,$(_slist(rows)),.UNSPECIFIED.,.F.,.F.,.F.) " *
+                    "B_SPLINE_SURFACE_WITH_KNOTS($(_slist(mu_)),$(_slist(mv_)),$(_slist(_sreal.(ku))),$(_slist(_sreal.(kv))),.UNSPECIFIED.) " *
+                    "GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE($wrows) REPRESENTATION_ITEM('') SURFACE())")
+    x, n = _pjac(S, (u0 + u1) / 2, (v0 + v1) / 2)
     surf, _dot(n, _normal_at(S, x)) > 0
 end
 # cubic interpolation at n uniform parameters: the knots and the inverse of the matrix of
