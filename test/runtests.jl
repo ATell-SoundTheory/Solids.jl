@@ -752,6 +752,10 @@ end
     # within 1e-6)
     st = sprint(io -> write_step(io, ["T" => T]))
     @test count("B_SPLINE_SURFACE_WITH_KNOTS", st) == 4 && count("ADVANCED_FACE", st) == length(T.faces)
+    # hollowed: the inside is the inner T with the fillet 1 larger on its inside corners
+    hT = hollow(T, 1.0)
+    @test isvalid(hT) && volume(hT) ≈ volume(T) - volume(fillet(vcyl(9, 58) ∪ hcyl(5, 58), "side|side", 3.0))
+    @test isvalid(hollow(T, 1.0; open = ["top", "bottom"]))
     @test_throws "too large" fillet(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 30.0)
     @test_throws "rounded, not bevelled" chamfer(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 1.0)
 end

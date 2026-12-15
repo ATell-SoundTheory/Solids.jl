@@ -50,6 +50,17 @@ function _inner(s::Solid, t::Float64, open)
             _norm(n) > 1e-9 * scale && push!(get!(seams, v, Surface[]), PlaneSurface(_plane(_unit(n), S.c)))
         end
     end
+    # and a vertex on a circle within one surface (a fillet tube's cross section) stays in the
+    # circle's plane
+    for (k, f) in enumerate(s.faces), l in f.loops, e in l
+        e.k != 0 && s.circles[abs(e.k)] isa Circle3 && f.surface isa PipeSurface || continue
+        C = s.circles[abs(e.k)]
+        g = findfirst(h -> h !== f && any(l2 -> any(x -> x == reverse(e), l2), h.loops), s.faces)
+        g === nothing || _samesurface(s.faces[g].surface, f.surface, s.vertices[e.a], scale) || continue
+        for v in (e.a, e.b)
+            push!(get!(seams, v, Surface[]), PlaneSurface(_plane(_unit(C.n), C.c)))
+        end
+    end
     verts = copy(s.vertices)
     for (v, ks) in vfaces
         verts[v] = _meet([[surfs[k] for k in unique(ks)]; get(seams, v, Surface[])], s.vertices[v], scale)
@@ -142,6 +153,13 @@ function _offsetcurve(C::Traced3, surfs, scale)
     k = findfirst(K -> K.C.ref.closed == C.ref.closed && _oncurve(K.C, q, 1e-6 * scale), cands)
     k === nothing && throw(ArgumentError("can't hollow this body: an edge where curved faces cross can't be found again inside"))
     _alongas(cands[k].C, C, q, _ctan(C, _cangle(C, _apply(C, C.ref.pts[1]))))
+end
+# a fillet's contact curve on the offset faces: the same spine and normal lines, at the
+# offset tube's radius
+function _offsetcurve(C::Contact3, surfs, scale)
+    k = findfirst(S -> S isa PipeSurface, surfs)
+    k === nothing && throw(ArgumentError("can't hollow this body: a fillet's edge isn't on its tube"))
+    Contact3(C.sp, C.S, C.O, sign(C.k) * surfs[k].r, C.dir, C.Q, C.T)
 end
 # D, or D reversed, to run at q the way C runs (with tangent t) at its matching point
 function _alongas(D::_Curve3, C::_Curve3, q, t)
