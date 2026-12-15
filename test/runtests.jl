@@ -748,6 +748,10 @@ end
     @test isvalid(drilled) && isapprox(volume(T) - volume(drilled), meshvol(T) - meshvol(drilled); rtol = 0.02)
     joined = T ∪ box((-3, 5, 3), (3, 15, 9))
     @test isvalid(joined) && isapprox(volume(joined) - volume(T), meshvol(joined) - meshvol(T); rtol = 0.01)
+    # in STEP: the tube's faces as B-spline surfaces (checked against OCCT by hand: volumes
+    # within 1e-6)
+    st = sprint(io -> write_step(io, ["T" => T]))
+    @test count("B_SPLINE_SURFACE_WITH_KNOTS", st) == 4 && count("ADVANCED_FACE", st) == length(T.faces)
     @test_throws "too large" fillet(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 30.0)
     @test_throws "rounded, not bevelled" chamfer(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 1.0)
 end

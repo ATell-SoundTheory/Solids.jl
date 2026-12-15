@@ -94,6 +94,44 @@ function _stepcurve!(w, s::Solid, e::Coedge, tol)
     _stepbspline!(w, pts), true
 end
 
+# A fillet's tube has no STEP surface type: a bicubic B-spline surface through a grid of its
+# points over the face's range in its domain (and a little beyond), each way at parameters
+# spaced as the domain is. Its normal is the parameters' cross product.
+function _steppipe!(w, s::Solid, f::Face)
+    S = f.surface::PipeSurface
+    lps = _loops2d(s, f)
+    qs = [_at(p, t) for l in lps for p in l for t in range(0.0, 1.0; length = 9)]
+    (u0, u1), (v0, v1) = extrema(first, qs), extrema(last, qs)
+    mu, mv = 0.01 * (u1 - u0) + 1e-6 * S.r, 0.02 * (v1 - v0) + 1e-6 * S.r
+    us = range(u0 - mu, u1 + mu; length = clamp(ceil(Int, (u1 - u0) / (0.15 * S.r)), 16, 256))
+    vs = range(v0 - mv, v1 + mv; length = clamp(ceil(Int, (v1 - v0) / (0.15 * S.r)), 8, 64))
+    Q = [_to3d(S, (u, v)) for u in us, v in vs]
+    Uu, Pu = _interpgrid(length(us))
+    Uv, Pv = _interpgrid(length(vs))
+    # control points: the grid through the inverse interpolation matrices both ways
+    Cx = [Pu * [Q[i, j][k] for i in axes(Q, 1), j in axes(Q, 2)] * Pv' for k in 1:3]
+    rows = [_slist([_spt!(w, (Cx[1][i, j], Cx[2][i, j], Cx[3][i, j])) for j in axes(Q, 2)]) for i in axes(Q, 1)]
+    ku, kv = unique(Uu), unique(Uv)
+    mult(U, ks) = [count(==(k), U) for k in ks]
+    surf = _ent!(w, "B_SPLINE_SURFACE_WITH_KNOTS('',3,3,$(_slist(rows)),.UNSPECIFIED.,.F.,.F.,.F.,$(_slist(mult(Uu, ku))),$(_slist(mult(Uv, kv))),$(_slist(_sreal.(ku))),$(_slist(_sreal.(kv))),.UNSPECIFIED.)")
+    um, vm = (u0 + u1) / 2, (v0 + v1) / 2
+    x, n = _pjac(S, um, vm)
+    surf, _dot(n, _normal_at(S, x)) > 0
+end
+# cubic interpolation at n uniform parameters: the knots and the inverse of the matrix of
+# basis functions there
+function _interpgrid(n)
+    p = 3
+    ū = collect(range(0.0, 1.0; length = n))
+    U = [zeros(p + 1); [sum(ū[j+1:j+p]) / p for j in 1:n-1-p]; ones(p + 1)]
+    N = zeros(n, n)
+    for (k, u) in enumerate(ū)
+        span = _bspan(U, p, u, n - 1)
+        N[k, span-p:span] = _bbasis(U, p, span, u)
+    end
+    U, inv(N)
+end
+
 # a cubic B-spline through the points (Piegl & Tiller, global interpolation with chord
 # length parameters)
 function _stepbspline!(w, pts::Vector{V3})
@@ -172,7 +210,7 @@ function _stepbody!(w, s::Solid, name, tol)
             push!(bounds, _ent!(w, "$(k == 1 ? "FACE_OUTER_BOUND" : "FACE_BOUND")('',$loop,.T.)"))
         end
         isempty(bounds) && throw(ArgumentError("a face without edges can't be written to STEP"))
-        surf, same = _stepsurface!(w, f.surface)
+        surf, same = f.surface isa PipeSurface ? _steppipe!(w, s, f) : _stepsurface!(w, f.surface)
         _ent!(w, "ADVANCED_FACE($(_sstr(facename(f))),$(_slist(bounds)),$surf,$(_sbool(same)))")
     end
     # one solid per outer shell, with the voids inside it
