@@ -742,9 +742,26 @@ end
     @test isvalid(hollow(setdiff(box((0, 0, 0), (40, 30, 20)), box((10, -1, 10), (41, 31, 21))), 2.0; open = ["-x"]))
     el = setdiff(box((-20, -20, 0), (20, 20, 10)), rotate(cylinder((0, 0, -20), 5.0, 40.0), P3.Line(P3.Point(0, 0, 5), P3.Point(1, 0, 5)), 0.4))
     @test isvalid(hollow(el, 1.0; open = ["+z"]))
+    # where curved faces cross (cylinders: quartics; a cone or a sphere: traced curves), the
+    # inside's edges are found again: as the inside built from offset primitives
+    xaxis = P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0))
+    vcyl(r, h) = cylinder((0, 0, -h / 2), r, h)
+    hcyl(r, h, dx = 0.0) = translate(rotate(vcyl(r, h), xaxis, π / 2), dx, 0, 0)
+    for (body, inside) in ((vcyl(10, 60) ∪ hcyl(6, 60), vcyl(8.5, 63) ∪ hcyl(4.5, 63)),
+                           (vcyl(10, 60) ∪ hcyl(6, 60, 2.5), vcyl(8.5, 63) ∪ hcyl(4.5, 63, 2.5)))
+        h = hollow(body, 1.5; open = ["top", "bottom"])
+        @test isvalid(h) && volume(h) ≈ volume(setdiff(body, inside))
+    end
+    sp = vcyl(8, 40) ∪ sphere((6.0, 0.0, 0.0), 6)
+    hs = hollow(sp, 1.0; open = ["top", "bottom"])
+    @test isvalid(hs) && volume(hs) ≈ volume(setdiff(sp, vcyl(7, 42) ∪ sphere((6.0, 0.0, 0.0), 5)))
+    cn = cone(12, 6, 40; at = P3.translation(0, 0, -20)) ∪ hcyl(4, 60)
+    d = 1 / cos(atan(6 / 40))
+    hc = hollow(cn, 1.0; open = ["top", "bottom"])
+    @test isvalid(hc) && volume(hc) ≈ volume(setdiff(cn, cone(12.15 - d, 5.85 - d, 42; at = P3.translation(0, 0, -21)) ∪ hcyl(3, 62)))
+    @test_throws "thicker than the radius" hollow(vcyl(10, 60) ∪ hcyl(6, 60), 6.5; open = ["top", "bottom"])
     # what can't be hollowed says why
     @test_throws "thicker than the radius" hollow(f, 6.0; open = ["+z"])
-    @test_throws "curved surfaces cross" hollow(cylinder((0, 0, -3), 1.0, 6.0) ∪ rotate(cylinder((0, 0, -3), 0.7, 6.0), P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0)), π / 2), 0.1)
     @test_throws "too thick" hollow(box((0, 0, 0), (4, 4, 4)), 2.5; open = ["+z"])
     @test_throws "no face named" hollow(c, 1.0; open = ["nope"])
 end

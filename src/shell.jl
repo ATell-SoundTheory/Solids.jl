@@ -9,8 +9,9 @@ open (the hollow reaches through them). The inside is `s` with every face moved 
 radius), meeting in sharp edges as the faces of `s` do; open faces are moved outward.
 
 The inside must have the same faces and edges as `s`: the thickness must be less than the
-radii of rounded faces that it shrinks and less than half the width of slots, and the
-edges must be lines, circles or ellipses (not intersections of curved surfaces).
+radii of rounded faces that it shrinks and less than half the width of slots. Edges where
+curved faces cross (crossing cylinders, a cone or a sphere meeting a cylinder) are found
+again between the moved faces.
 """
 function hollow(s::Solid, t::Real; open = String[])
     t > 0 || throw(ArgumentError("the thickness must be positive"))
@@ -37,9 +38,21 @@ function _inner(s::Solid, t::Float64, open)
         push!(get!(vfaces, e.b, Int[]), k)
         e.k == 0 || push!(get!(cfaces, abs(e.k), Int[]), k)
     end
+    # a vertex on the seam of a surface of revolution stays on it: in the plane through the
+    # axis (two faces alone, a curved face and itself, would let it slide along their meet)
+    seams = Dict{Int,Vector{Surface}}()
+    for f in s.faces, l in f.loops, e in l
+        e.k == 0 && f.surface isa _RevSurface && _isseam(s, e) || continue
+        S = f.surface
+        for v in (e.a, e.b)
+            r = _sub(s.vertices[v], S.c)
+            n = _cross(S.a, r)
+            _norm(n) > 1e-9 * scale && push!(get!(seams, v, Surface[]), PlaneSurface(_plane(_unit(n), S.c)))
+        end
+    end
     verts = copy(s.vertices)
     for (v, ks) in vfaces
-        verts[v] = _meet([surfs[k] for k in unique(ks)], s.vertices[v], scale)
+        verts[v] = _meet([[surfs[k] for k in unique(ks)]; get(seams, v, Surface[])], s.vertices[v], scale)
     end
     # straight edges keep their direction (else the faces have passed each other)
     for f in s.faces, l in f.loops, e in l
@@ -49,9 +62,23 @@ function _inner(s::Solid, t::Float64, open)
     end
     curves = Vector{_Curve3}(copy(s.circles))
     for (c, ks) in cfaces
-        curves[c] = _offsetcurve(s.circles[c], [surfs[k] for k in unique(ks)], scale)
+        # (faces on one surface, like a sphere's halves, count once)
+        x = _cpoint(s.circles[c], 0.0)
+        S = Surface[]
+        for k in unique(ks)
+            any(T -> _samesurface(T, surfs[k], x, scale), S) || push!(S, surfs[k])
+        end
+        curves[c] = _offsetcurve(s.circles[c], S, scale)
     end
     Solid(verts, curves, [Face(surfs[k], f.loops, isempty(f.name) ? "inside" : "$(f.name):inside") for (k, f) in enumerate(s.faces)])
+end
+
+# whether two surfaces are one (the same signed distance about x)
+function _samesurface(A::Surface, B::Surface, x, scale)
+    typeof(A) == typeof(B) || return false
+    h = 1e-2 * scale
+    all(v -> abs(_sdist(A, _add(x, v)) - _sdist(B, _add(x, v))) <= 1e-9 * scale,
+        ((0.0, 0.0, 0.0), (h, 0.0, 0.0), (0.0, h, 0.0), (0.0, 0.0, h), (-h, h, -h)))
 end
 
 # a surface moved inward (against its outward normal) by d
@@ -84,9 +111,45 @@ function _meet(surfs, x0, scale)
 end
 
 # the curve where the offset surfaces of a curve's faces meet: circles stay circles about
-# the same axis, ellipses of a plane and a cylinder stay such ellipses
+# the same axis, ellipses of a plane and a cylinder stay such ellipses, the meets of
+# crossing cylinders and traced curves are found again between the offset surfaces
+function _offsetcurve(C::Quartic3, surfs, scale)
+    length(surfs) == 2 && all(S -> S isa CylinderSurface, surfs) ||
+        throw(ArgumentError("can't hollow this body: an edge where cylinders cross isn't between two cylinders"))
+    tol = 1e-9 * scale
+    q = _meet(surfs, _cpoint(C, 0.0), scale)
+    cands = try
+        _cylmeet(surfs[1], surfs[2], tol)
+    catch err
+        err isa _Unsupported || rethrow()
+        throw(ArgumentError("can't hollow this body: where its cylinders cross, the inside's would touch"))
+    end
+    k = findfirst(K -> K isa _Quart && _oncurve(K.C, q, 1e-6 * scale), cands)
+    k === nothing && throw(ArgumentError("the walls are too thick for this body (where its cylinders cross)"))
+    _alongas(cands[k].C, C, q, _ctan(C, 0.0))
+end
+function _offsetcurve(C::Traced3, surfs, scale)
+    length(surfs) == 2 || throw(ArgumentError("can't hollow this body: a traced edge isn't between two faces"))
+    # the curve traced again between the offset surfaces, in a box about the old one moved
+    # onto them: the component through a point of it
+    pts = [_meet(surfs, _apply(C, p), scale) for p in C.ref.pts]
+    lo = (minimum(p[1] for p in pts), minimum(p[2] for p in pts), minimum(p[3] for p in pts))
+    hi = (maximum(p[1] for p in pts), maximum(p[2] for p in pts), maximum(p[3] for p in pts))
+    m = 0.05 * _norm(_sub(hi, lo)) + 1e-6 * scale
+    lo, hi = _sub(lo, (m, m, m)), _add(hi, (m, m, m))
+    q = pts[1]
+    cands = _tracedmeet(surfs[1], surfs[2], lo, hi, 1e-9 * scale)
+    k = findfirst(K -> K.C.ref.closed == C.ref.closed && _oncurve(K.C, q, 1e-6 * scale), cands)
+    k === nothing && throw(ArgumentError("can't hollow this body: an edge where curved faces cross can't be found again inside"))
+    _alongas(cands[k].C, C, q, _ctan(C, _cangle(C, _apply(C, C.ref.pts[1]))))
+end
+# D, or D reversed, to run at q the way C runs (with tangent t) at its matching point
+function _alongas(D::_Curve3, C::_Curve3, q, t)
+    _dot(_ctan(D, _cangle(D, q)), t) >= 0 ? D : _reversed(D)
+end
+_ctan(C::_Curve3, s, h = 1e-5) = _sub(_cpoint(C, s + h), _cpoint(C, s - h))
 function _offsetcurve(C::_Curve3, surfs, scale)
-    C isa Circle3 || throw(ArgumentError("can't hollow bodies with edges where curved surfaces cross"))
+    C isa Circle3 || throw(ArgumentError("can't hollow bodies with edges of this kind"))
     e2 = _cross(C.n, C.e1)
     if !_isellipse(C)
         q = _meet(surfs, _add(C.c, _mul(C.e1, C.r)), scale)
