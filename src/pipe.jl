@@ -206,6 +206,9 @@ function _composeiso(Q, T, P, D)
     (cols[1][1], cols[2][1], cols[3][1], cols[1][2], cols[2][2], cols[3][2], cols[1][3], cols[2][3], cols[3][3]), P(T)
 end
 _offset(S::PipeSurface, d) = (r = S.r - S.sense * d; r > 0 || _thin(); PipeSurface(S.sp, r, S.sense, S.S1, S.S2, S.σ, S.tref, S.ρ, S.Q, S.T))
+# (the two faces of one fillet are on one tube: the cross sections between them are seams)
+_coincident(A::PipeSurface, B::PipeSurface, tol) =
+    A.sp === B.sp && abs(A.r - B.r) <= tol && A.Q == B.Q && A.T == B.T ? (A.sense == B.sense ? :same : :opposite) : nothing
 _meet(A::PipeSurface, B::Surface, tol) = _unsupported("a fillet tube")
 _meet(B::Surface, A::PipeSurface, tol) = _unsupported("a fillet tube")
 _meet(A::PipeSurface, B::PipeSurface, tol) = _unsupported("a fillet tube")
