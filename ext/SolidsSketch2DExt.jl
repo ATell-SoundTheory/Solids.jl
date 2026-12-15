@@ -13,6 +13,13 @@ function _regions(s::Sketch)
     rs = regions(s)
     isempty(rs) && throw(ArgumentError("the sketch has no closed regions"))
     rs
+function Solids._sketchloop(s::Sketch)
+    rs = _regions(s)
+    length(rs) == 1 || throw(ArgumentError("a loft's profile sketch must have one closed region"))
+    isempty(rs[1].holes) || throw(ArgumentError("a loft's profile can't have holes yet"))
+    _pieces(rs[1].outer)
+end
+
 end
 
 # faces are named after the sketch entities they come from (side:12, rev:7)
@@ -28,5 +35,12 @@ Solids.revolve(s::Sketch, angle::Real = 2π; kw...) = reduce(∪, (revolve(r, an
 Solids.sweep(p::Profile, path::AbstractVector; kw...) = sweep(_pieces(p), path; tags = [p.tags], kw...)
 Solids.sweep(r::Region, path::AbstractVector; kw...) = sweep(_pieces(r.outer), path; holes = [_pieces(h) for h in r.holes], tags = _tags(r), kw...)
 Solids.sweep(s::Sketch, path::AbstractVector; kw...) = reduce(∪, (sweep(r, path; kw...) for r in _regions(s)))
+
+function Solids._sketchloop(s::Sketch)
+    rs = _regions(s)
+    length(rs) == 1 || throw(ArgumentError("a loft's profile sketch must have one closed region"))
+    isempty(rs[1].holes) || throw(ArgumentError("a loft's profile can't have holes yet"))
+    _pieces(rs[1].outer)
+end
 
 end

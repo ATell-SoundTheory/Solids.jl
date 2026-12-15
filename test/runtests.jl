@@ -751,7 +751,13 @@ end
     @test volume(mirror(R, P3.Plane(1, 0, 0, -5))) ≈ volume(R) && volume(rotate(R, P3.Line(P3.Point(0, 0, 0), P3.Point(1, 1, 0)), 0.7)) ≈ volume(R)
     st = sprint(io -> write_step(io, ["R" => R]))
     @test count("RATIONAL_B_SPLINE_SURFACE", st) == 8
-    @test_throws "same number of pieces" loft([(sq(2), nothing), ([circle2d((0, 0), 1)], up(5))])
+    # different pieces: split at each other's corners (a circle aimed at the square's first)
+    for (a, b) in ((([circle2d((0, 0), 2)], nothing), (sq(2), up(5))),
+                   (([segment2d((0, 0), (4, 0)), segment2d((4, 0), (2, 3)), segment2d((2, 3), (0, 0))], nothing), (sq(1), up(4))))
+        X = loft([a, b])
+        pts, tris = triangulate(X; n = 512)
+        @test isvalid(X) && isapprox(volume(X), sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6; rtol = 1e-5)
+    end
     @test_throws "two profiles" loft([(sq(2), nothing)])
 end
 
