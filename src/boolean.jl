@@ -388,7 +388,7 @@ function _curve(s::Solid, e::Coedge)
     a, b = s.vertices[e.a], s.vertices[e.b]
     e.k == 0 && return (_Line(a, _unit(_sub(b, a))), 0.0, _norm(_sub(b, a)))
     C = _circle(s, e)
-    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : C isa Traced3 ? _TrK(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
+    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : C isa Union{Traced3,Contact3} ? _TrK(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
     θ = _par(K, a)
     (K, θ, θ + _sweep(s, e))
 end

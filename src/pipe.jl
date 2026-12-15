@@ -1,0 +1,480 @@
+# Rolling-ball fillets of edges where curved faces cross. The ball of radius r touching both
+# faces has its centre on the spine: the meet of the two surfaces moved by r into the solid
+# (an outside edge) or out of it (an inside edge). The fillet is the tube of radius r about
+# the spine (a canal surface) between the two contact curves, where the ball touches the
+# faces: the spine moved by r along each face's normal.
+
+# --- the spine ---------------------------------------------------------------------------------
+
+# a curve (a quartic or traced meet, in the frame of what holds it) with its parameter range
+# (a closed curve: one period) and samples for locating the nearest parameter
+struct _Spine
+    C::_Curve3
+    closed::Bool
+    a::Float64
+    b::Float64
+    ts::Vector{Float64}
+    ps::Vector{V3}
+end
+function _Spine(C::_Curve3)
+    closed, a, b = _crange(C)
+    N = 512
+    ts = collect(range(a, b; length = N + 1))
+    closed && pop!(ts)
+    _Spine(C, closed, a, b, ts, [_cpoint(C, t) for t in ts])
+end
+_crange(C::Quartic3) = (true, 0.0, 2π)
+_period(sp::_Spine) = sp.b - sp.a
+_spt(sp::_Spine, t) = _cpoint(sp.C, sp.closed ? sp.a + mod(t - sp.a, _period(sp)) : t)
+# the point, first and second derivatives (central differences: the curves are smooth)
+function _spd(sp::_Spine, t)
+    h = 1e-4 * _period(sp) / 2π
+    x, xp, xm = _spt(sp, t), _spt(sp, t + h), _spt(sp, t - h)
+    x, _mul(_sub(xp, xm), 1 / 2h), _mul(_add(_sub(xp, _mul(x, 2.0)), xm), 1 / h^2)
+end
+# the parameter of the spine's point nearest to x (from the nearest sample, by Newton)
+function _spnear(sp::_Spine, x::V3)
+    k = argmin(k -> _norm(_sub(sp.ps[k], x)), eachindex(sp.ps))
+    t = sp.ts[k]
+    for _ in 1:30
+        p, d, dd = _spd(sp, t)
+        w = _sub(p, x)
+        g, gp = _dot(w, d), _dot(d, d) + _dot(w, dd)
+        gp > 0 || break
+        dt = -g / gp
+        t += dt
+        sp.closed || (t = clamp(t, sp.a, sp.b))
+        abs(dt) < 1e-14 * _period(sp) && break
+    end
+    t
+end
+_spmove(sp::_Spine, P, D, flip) = _Spine(_movecurve(sp.C, P, D, flip))
+
+# --- contact curves ------------------------------------------------------------------------------
+
+"""
+    Contact3
+
+Where a fillet's tube touches a face: the spine moved by `k` along the normal of the face's
+surface `S` (its points `x + k n(x)` for spine points x), running the spine's way (`dir`).
+`O` is the other face's surface moved by r (what the spine also lies on). Points are moved by
+the isometry `x ↦ Q x + T`.
+"""
+struct Contact3 <: _Curve3
+    sp::_Spine
+    S::Surface
+    O::Surface
+    k::Float64
+    dir::Int
+    Q::NTuple{9,Float64}
+    T::V3
+end
+_isellipse(::Contact3) = false
+_apply(C::Contact3, x::V3) = _add(_matv(C.Q, x), C.T)
+_unapply(C::Contact3, x::V3) = _mattv(C.Q, _sub(x, C.T))
+_reversed(C::Contact3) = Contact3(C.sp, C.S, C.O, C.k, -C.dir, C.Q, C.T)
+function _movecurve(C::Contact3, P, D, flip::Bool)
+    cols = [D((C.Q[1], C.Q[4], C.Q[7])), D((C.Q[2], C.Q[5], C.Q[8])), D((C.Q[3], C.Q[6], C.Q[9]))]
+    Q = (cols[1][1], cols[2][1], cols[3][1], cols[1][2], cols[2][2], cols[3][2], cols[1][3], cols[2][3], cols[3][3])
+    Contact3(C.sp, C.S, C.O, C.k, C.dir, Q, P(C.T))
+end
+_clocal(C::Contact3, t) = (x = _spt(C.sp, t); _add(x, _mul(_normal_at(C.S, x), C.k)))
+_cpoint(C::Contact3, s) = _apply(C, _clocal(C, C.dir * s))
+# (normal lines of the kernel's surfaces are those of their offsets: back along the normal
+# is the spine point)
+function _cangle(C::Contact3, p::V3)
+    x = _unapply(C, p)
+    C.dir * _spnear(C.sp, _sub(x, _mul(_normal_at(C.S, x), C.k)))
+end
+function _cpointd(C::Contact3, s)
+    h = 1e-5 * _period(C.sp) / 2π
+    p, q = _cpoint(C, s + h), _cpoint(C, s - h)
+    _cpoint(C, s), _mul(_sub(p, q), 1 / 2h)
+end
+_crange(C::Contact3) = C.sp.closed ? (true, 0.0 + C.sp.a, C.sp.b) : (false, minmax(C.dir * C.sp.a, C.dir * C.sp.b)...)
+_oncurve(C::Contact3, p::V3, tol) = _norm(_sub(_cpoint(C, _cangle(C, p)), p)) <= tol
+function _circleid!(cs::AbstractVector, C::Contact3, tol)
+    for (k, D) in enumerate(cs)
+        D isa Contact3 && D.sp === C.sp && D.S === C.S && D.k == C.k && D.Q == C.Q && D.T == C.T || continue
+        return D.dir == C.dir ? k : -k
+    end
+    push!(cs, C)
+    length(cs)
+end
+
+# --- the tube ------------------------------------------------------------------------------------------
+
+"""
+    PipeSurface
+
+The tube of radius `r` about a spine (a fillet where curved faces cross); `sense` +1 has the
+solid inside the tube. Its domain is (u, v) = (`ρ` times the spine's parameter, unwrapped
+about `tref`, and r times the angle from the direction to the first contact curve, `σ` times
+the normal of the first face's surface `S1`, toward the second's). Points are moved by the
+isometry `x ↦ Q x + T`.
+"""
+struct PipeSurface <: Surface
+    sp::_Spine
+    r::Float64
+    sense::Int
+    S1::Surface
+    S2::Surface
+    σ::Int
+    tref::Float64
+    ρ::Float64
+    Q::NTuple{9,Float64}
+    T::V3
+end
+_plocal(S::PipeSurface, x::V3) = _mattv(S.Q, _sub(x, S.T))
+_pworld(S::PipeSurface, x::V3) = _add(_matv(S.Q, x), S.T)
+_flip(S::PipeSurface) = PipeSurface(S.sp, S.r, -S.sense, S.S1, S.S2, S.σ, S.tref, S.ρ, S.Q, S.T)
+function _sdist(S::PipeSurface, p::V3)
+    x = _plocal(S, p)
+    S.sense * (_norm(_sub(x, _spt(S.sp, _spnear(S.sp, x)))) - S.r)
+end
+function _normal_at(S::PipeSurface, p::V3)
+    x = _plocal(S, p)
+    _matv(S.Q, _mul(_unit(_sub(x, _spt(S.sp, _spnear(S.sp, x)))), S.sense))
+end
+# the frame at spine parameter t: point, unit tangent, the direction to contact 1, and the
+# one across toward contact 2
+function _pframe(S::PipeSurface, t)
+    x, d, _ = _spd(S.sp, t)
+    tn = _unit(d)
+    perp(v) = _sub(v, _mul(tn, _dot(v, tn)))
+    d1 = _unit(perp(_mul(_normal_at(S.S1, x), S.σ)))
+    d2 = perp(_mul(_normal_at(S.S2, x), S.σ))
+    b1 = _unit(_sub(d2, _mul(d1, _dot(d2, d1))))
+    x, tn, d1, b1
+end
+function _unwrap(S::PipeSurface, t)
+    S.sp.closed || return t
+    T = _period(S.sp)
+    S.tref + mod(t - S.tref + T / 2, T) - T / 2
+end
+function _pipe2d(S::PipeSurface, p::V3)
+    x = _plocal(S, p)
+    t = _spnear(S.sp, x)
+    c, _, d1, b1 = _pframe(S, t)
+    w = _sub(x, c)
+    (S.ρ * _unwrap(S, t), S.r * atan(_dot(w, b1), _dot(w, d1)))
+end
+function _to3d(S::PipeSurface, q::V2)
+    c, _, d1, b1 = _pframe(S, q[1] / S.ρ)
+    φ = q[2] / S.r
+    _pworld(S, _add(c, _mul(_add(_mul(d1, cos(φ)), _mul(b1, sin(φ))), S.r)))
+end
+# the angle between the contact directions at t (the band's width is r times it)
+function _pangle(S::PipeSurface, t)
+    c, _, d1, b1 = _pframe(S, t)
+    d2 = _mul(_normal_at(S.S2, c), S.σ)
+    atan(_dot(d2, b1), _dot(d2, d1))
+end
+function _transform(S::PipeSurface, M::PGA.Motor)
+    Q, T = _composeiso(S.Q, S.T, p -> _move(M, p), d -> _dir(M, d))
+    PipeSurface(S.sp, S.r, S.sense, S.S1, S.S2, S.σ, S.tref, S.ρ, Q, T)
+end
+function _reflect(S::PipeSurface, pl::PGA.Plane)
+    Q, T = _composeiso(S.Q, S.T, p -> _move(pl, p), d -> _dir(pl, d))
+    PipeSurface(S.sp, S.r, S.sense, S.S1, S.S2, S.σ, S.tref, S.ρ, Q, T)
+end
+function _composeiso(Q, T, P, D)
+    cols = [D((Q[1], Q[4], Q[7])), D((Q[2], Q[5], Q[8])), D((Q[3], Q[6], Q[9]))]
+    (cols[1][1], cols[2][1], cols[3][1], cols[1][2], cols[2][2], cols[3][2], cols[1][3], cols[2][3], cols[3][3]), P(T)
+end
+_offset(S::PipeSurface, d) = (r = S.r - S.sense * d; r > 0 || _thin(); PipeSurface(S.sp, r, S.sense, S.S1, S.S2, S.σ, S.tref, S.ρ, S.Q, S.T))
+_meet(A::PipeSurface, B::Surface, tol) = _unsupported("a fillet tube")
+_meet(B::Surface, A::PipeSurface, tol) = _unsupported("a fillet tube")
+_meet(A::PipeSurface, B::PipeSurface, tol) = _unsupported("a fillet tube")
+
+# where the ray p + s d meets the tube (s > 0 and not): sign changes of the distance to the
+# spine less r, sampled at r/8 within the tube's box, refined by bisection
+function _rayhits(S::PipeSurface, p::V3, d::V3)
+    x0, dl = _plocal(S, p), _mattv(S.Q, d)
+    lo = ntuple(k -> minimum(q[k] for q in S.sp.ps) - 2S.r, 3)
+    hi = ntuple(k -> maximum(q[k] for q in S.sp.ps) + 2S.r, 3)
+    s0, s1 = -Inf, Inf
+    for k in 1:3
+        if abs(dl[k]) < 1e-300
+            lo[k] <= x0[k] <= hi[k] || return Float64[]
+        else
+            a, b = (lo[k] - x0[k]) / dl[k], (hi[k] - x0[k]) / dl[k]
+            s0, s1 = max(s0, min(a, b)), min(s1, max(a, b))
+        end
+    end
+    s0 < s1 || return Float64[]
+    f(s) = (x = _add(x0, _mul(dl, s)); _norm(_sub(x, _spt(S.sp, _spnear(S.sp, x)))) - S.r)
+    h = S.r / 8 / max(_norm(dl), 1e-300)
+    n = max(2, ceil(Int, (s1 - s0) / h))
+    out = Float64[]
+    sa, fa = s0, f(s0)
+    for i in 1:n
+        sb = s0 + (s1 - s0) * i / n
+        fb = f(sb)
+        if (fa > 0) != (fb > 0)
+            a, b, ga = sa, sb, fa
+            for _ in 1:60
+                m = (a + b) / 2
+                gm = f(m)
+                (gm > 0) == (ga > 0) ? ((a, ga) = (m, gm)) : (b = m)
+            end
+            push!(out, (a + b) / 2)
+        end
+        sa, fa = sb, fb
+    end
+    out
+end
+
+# --- rounding an edge where curved faces cross -------------------------------------------------
+
+_crossedge(s::Solid, e::Coedge) = e.k != 0 && s.circles[abs(e.k)] isa Union{Quartic3,Traced3}
+
+# The solid with the closed edge e (between faces whose surfaces cross) rounded with radius r:
+# the faces end at the contact curves and the tube between them is two new faces (split by
+# circular cross sections). Edges that end on e (seams of the faces) end on the contact
+# curves instead, in their meridian planes.
+function _crossfillet(s::Solid, e::Coedge, r::Float64)
+    f1, f2, e = _edgefaces(s, e)
+    e.a == e.b || throw(ArgumentError("only closed edges where curved faces cross can be rounded"))
+    C = s.circles[abs(e.k)]
+    S1, S2 = f1.surface, f2.surface
+    scale = 1.0 + maximum(p -> maximum(abs, p), s.vertices; init = 0.0)
+    s1 = sign(e.k)                      # f1 runs the edge the curve's way, or against it
+    t0 = _cangle(C, s.vertices[e.a])
+    p = _cpoint(C, t0 + 0.5)
+    _, _, convex = _wedge(f1, f2, p, _mul(_ctan(C, t0 + 0.5), s1))
+    σ = convex ? 1 : -1
+    # the spine, running the curve's way
+    D = try
+        _offsetcurve(C, [_offset(S1, σ * r), _offset(S2, σ * r)], scale)
+    catch err
+        err isa ArgumentError || rethrow()
+        throw(ArgumentError("the radius is too large for this edge"))
+    end
+    sp = _Spine(D)
+    T = _period(sp)
+    sp.closed || throw(ArgumentError("only closed edges where curved faces cross can be rounded"))
+    ID = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    O3 = (0.0, 0.0, 0.0)
+    C1 = Contact3(sp, S1, _offset(S2, σ * r), σ * r, 1, ID, O3)
+    C2 = Contact3(sp, S2, _offset(S1, σ * r), σ * r, 1, ID, O3)
+    # the contact curves must lie inside their faces
+    for (Ci, fi) in ((C1, f1), (C2, f2))
+        fd = _FaceData(s, fi)
+        # (points on a seam of the face are on it)
+        all(t -> _locate3(fd, _cpoint(Ci, t), 1e-9 * scale) != :outside, range(sp.a, sp.b; length = 65)[1:end-1]) ||
+            throw(ArgumentError("the radius is too large for this edge (the fillet would run off its faces)"))
+    end
+    # other edges at the edge's vertex: seams of the faces, moved to the contact curves
+    v = e.a
+    others = [(k, j, x) for (k, f) in enumerate(s.faces) for (j, l) in enumerate(f.loops) for x in l
+              if x != e && x != reverse(e) && v in (x.a, x.b)]
+    tv = Dict{Int,Float64}()             # face 1 or 2 => the contact parameter where its seam ends
+    for (k, _, x) in others
+        i = s.faces[k] === f1 ? 1 : s.faces[k] === f2 ? 2 : 0
+        f = s.faces[k]
+        (i != 0 && x.k == 0 && f.surface isa _RevSurface && _isseam(s, x)) ||
+            throw(ArgumentError("can't round this edge: other edges end on it"))
+        haskey(tv, i) && continue
+        tv[i] = _meridiancross(i == 1 ? C1 : C2, f.surface, s.vertices[x.a == v ? x.b : x.a], sp)
+    end
+    ta = get(tv, 1, get(tv, 2, _spnear(sp, s.vertices[v])))
+    tb = ta + T / 2
+    norm_t(t) = sp.a + mod(t - sp.a, T)
+    # the parameters of each contact curve's vertices
+    near(x, y) = abs(mod(x - y + T / 2, T) - T / 2) < 1e-9T
+    uniq(ts) = (out = Float64[]; foreach(t -> any(y -> near(t, y), out) || push!(out, t), norm_t.(ts)); sort!(out))
+    P1 = uniq([ta, tb, get(tv, 1, ta)])
+    P2 = uniq([ta, tb, get(tv, 2, ta)])
+    verts = V3[]
+    vmap = Dict{Int,Int}()
+    for (k, x) in enumerate(s.vertices)
+        k == v && continue
+        push!(verts, x)
+        vmap[k] = length(verts)
+    end
+    id1 = Dict(t => (push!(verts, _cpoint(C1, t)); length(verts)) for t in P1)
+    id2 = Dict(t => (push!(verts, _cpoint(C2, t)); length(verts)) for t in P2)
+    curves = Vector{_Curve3}(copy(s.circles))
+    push!(curves, C1); k1 = length(curves)
+    push!(curves, C2); k2 = length(curves)
+    arc(t) = begin
+        c = _spt(sp, t)
+        d1, d2 = _mul(_normal_at(S1, c), σ), _mul(_normal_at(S2, c), σ)
+        push!(curves, Circle3(c, _unit(_cross(d1, d2)), r))
+        length(curves)
+    end
+    ka, kb = arc(norm_t(ta)), arc(norm_t(tb))
+    # a vertex by its parameter (as near as rounding leaves it, across the period)
+    look(ids, t) = ids[argmin(x -> abs(mod(x - t + T / 2, T) - T / 2), collect(keys(ids)))]
+    # the contact curve's coedges from parameter p to q (the way dir runs, wrapping)
+    function run(ids, Ps, kc, p, q, dir)
+        p, q = norm_t(p), norm_t(q)
+        if dir > 0
+            span = mod(q - p, T); span < 1e-12T && (span = T)
+            pts = sort!([t for t in Ps if 1e-12T < mod(t - p, T) < span - 1e-12T]; by = t -> mod(t - p, T))
+            seq = [p; pts; q]
+            return [Coedge(look(ids, seq[i]), look(ids, seq[i+1]), kc) for i in 1:length(seq)-1]
+        else
+            span = mod(p - q, T); span < 1e-12T && (span = T)
+            pts = sort!([t for t in Ps if 1e-12T < mod(p - t, T) < span - 1e-12T]; by = t -> mod(p - t, T))
+            seq = [p; pts; q]
+            return [Coedge(look(ids, seq[i]), look(ids, seq[i+1]), -kc) for i in 1:length(seq)-1]
+        end
+    end
+    mapv(x) = Coedge(get(vmap, x.a, 0), get(vmap, x.b, 0), x.k)
+    seamend(i) = i == 1 ? look(id1, get(tv, 1, ta)) : look(id2, get(tv, 2, ta))
+    newfaces = Face[]
+    for f in s.faces
+        loops = Vector{Coedge}[]
+        i = f === f1 ? 1 : f === f2 ? 2 : 0
+        for l in f.loops
+            out = Coedge[]
+            for x in l
+                if i == 1 && x == e
+                    st = get(tv, 1, ta)
+                    append!(out, run(id1, P1, k1, st, st, s1))
+                elseif i == 2 && x == reverse(e)
+                    st = get(tv, 2, ta)
+                    append!(out, run(id2, P2, k2, st, st, -s1))
+                elseif v in (x.a, x.b)
+                    a = x.a == v ? seamend(i) : vmap[x.a]
+                    b = x.b == v ? seamend(i) : vmap[x.b]
+                    push!(out, Coedge(a, b, x.k))
+                else
+                    push!(out, mapv(x))
+                end
+            end
+            push!(loops, out)
+        end
+        push!(newfaces, Face(f.surface, loops, f.name))
+    end
+    # the tube's two faces, each between cross sections
+    ρ = sum(_norm(_sub(sp.ps[mod1(k + 1, length(sp.ps))], sp.ps[k])) for k in eachindex(sp.ps)) / T
+    for (p, q, kp, kq) in ((ta, tb, ka, kb), (tb, ta + T, kb, ka))
+        loop = if s1 > 0
+            [run(id1, P1, k1, q, p, -1); Coedge(look(id1, p), look(id2, p), kp); run(id2, P2, k2, p, q, 1); Coedge(look(id2, q), look(id1, q), -kq)]
+        else
+            [run(id1, P1, k1, p, q, 1); Coedge(look(id1, q), look(id2, q), kq); run(id2, P2, k2, q, p, -1); Coedge(look(id2, p), look(id1, p), -kp)]
+        end
+        S = PipeSurface(sp, r, convex ? 1 : -1, S1, S2, σ, (p + q) / 2, ρ, ID, O3)
+        push!(newfaces, Face(S, [loop], "fillet"))
+    end
+    out = Solid(verts, curves, newfaces)
+    problems = check(out)
+    isempty(problems) || throw(ArgumentError("can't round this edge: " * join(first(problems, 3), "; ")))
+    out
+end
+
+# the parameter of contact curve Ci where it crosses the meridian plane (of surface of
+# revolution S) through the point m of a seam
+function _meridiancross(Ci::Contact3, S::_RevSurface, m::V3, sp::_Spine)
+    w = _sub(m, S.c)
+    n = _unit(_cross(S.a, w))                      # the meridian plane's normal
+    g(t) = _dot(_sub(_cpoint(Ci, t), S.c), n)
+    side(t) = _dot(_sub(_cpoint(Ci, t), S.c), w) > 0  # on the seam's half of the plane
+    ts = range(sp.a, sp.b; length = 257)
+    for k in 1:length(ts)-1
+        a, b = ts[k], ts[k+1]
+        ga, gb = g(a), g(b)
+        (ga > 0) == (gb > 0) && continue
+        for _ in 1:80
+            m = (a + b) / 2
+            gm = g(m)
+            (gm > 0) == (ga > 0) ? ((a, ga) = (m, gm)) : (b = m)
+        end
+        t = (a + b) / 2
+        side(t) && return t
+    end
+    throw(ArgumentError("can't round this edge: its face's seam doesn't meet the fillet"))
+end
+
+# --- tube faces in their domain: loops, measures, meshes ---------------------------------------------
+
+function _loops2d(s::Solid, f::Face, S::PipeSurface)
+    [map(l) do e
+        pa, pb = s.vertices[e.a], s.vertices[e.b]
+        C = e.k == 0 ? nothing : s.circles[abs(e.k)]
+        if C isa Union{Traced3,Contact3}
+            t0 = _cangle(C, pa)
+            _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
+        else
+            # straight in the domain: the cross sections (u constant)
+            _seg(_pipe2d(S, pa), _pipe2d(S, pb))
+        end
+    end for l in f.loops]
+end
+
+# the domain map's Jacobian |P_u × P_v| and the space point and outward normal at (u, v)
+function _pjac(S::PipeSurface, u, v)
+    h = 1e-5 * S.r
+    pu = _mul(_sub(_to3d(S, (u + h, v)), _to3d(S, (u - h, v))), 1 / 2h)
+    pv = _mul(_sub(_to3d(S, (u, v + h)), _to3d(S, (u, v - h))), 1 / 2h)
+    x = _to3d(S, (u, v))
+    n = _cross(pu, pv)
+    x, n
+end
+# ∫∫ F over a face's domain region, by Green: -∮ H du with H(u, v) = ∫₀ᵛ F(u, w) dw
+# (signed by the loops' turning; composite Gauss on each piece)
+function _pipegreen(F, lps)
+    H(u, v) = v * _gauss(w -> F(u, w * v), 0.0, 1.0)
+    -sum(lps; init = 0.0) do l
+        sum(l; init = 0.0) do p
+            if _isgen(p)
+                return p.φ * _gaussconv(0.0, 1.0, max(8, ceil(Int, abs(p.φ) / (π / 16)))) do t
+                    τ = _tof(p, t)
+                    x = _q(p.g, τ)
+                    H(x[1], x[2]) * _dq(p.g, τ)[1]
+                end
+            end
+            du = p.b[1] - p.a[1]
+            du == 0 ? 0.0 : du * _gaussn(t -> H(p.a[1] + t * du, p.a[2] + t * (p.b[2] - p.a[2])), 0.0, 1.0, 8)
+        end
+    end
+end
+# (the loops turn counterclockwise seen from outside: with P_u × P_v inward they run
+# clockwise in the domain, and the integrals come out negated)
+function _pipesign(S::PipeSurface, lps)
+    q = first(first(lps)).a
+    x, n = _pjac(S, q[1], q[2] + 1e-3 * S.r)
+    _dot(n, _normal_at(S, x)) > 0 ? 1.0 : -1.0
+end
+_facearea(s::Solid, f::Face, S::PipeSurface) = (lps = _loops2d(s, f); _pipesign(S, lps) * _pipegreen((u, v) -> _norm(_pjac(S, u, v)[2]), lps))
+function _facevolume(s::Solid, f::Face, S::PipeSurface)
+    lps = _loops2d(s, f)
+    σ = _pipesign(S, lps)
+    σ * _pipegreen(lps) do u, v
+        x, n = _pjac(S, u, v)
+        σ * _dot(x, n)
+    end / 3
+end
+
+# vertical strips of the domain between the boundary pieces, as on surfaces of revolution
+function _mesh!(tris, ix, s::Solid, f::Face, S::PipeSurface, lps, n)
+    pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : (p,))]
+    lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
+    step = 2π * S.ρ / _turns(n, S.ρ)
+    us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / step) + 1)))]))
+    vat(p, u) = _isgen(p) ? _vatu(p, u) : p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
+    P(u, v) = get!(ix, _to3d(S, (u, v)))
+    flip = _pipesign(S, lps) < 0
+    tri!(a, b, c) = (a != b && b != c && a != c) && push!(tris, flip ? (a, c, b) : (a, b, c))
+    vs = 2π * S.r / _turns(n, S.r)
+    for k in 1:length(us)-1
+        u0, u1 = us[k], us[k+1]
+        u1 - u0 > 1e-12 * max(1.0, abs(u1)) || continue
+        um = (u0 + u1) / 2
+        cross = sort!([p for p in pieces if min(p.a[1], p.b[1]) < um < max(p.a[1], p.b[1])]; by = p -> vat(p, um))
+        for j in 1:2:length(cross)-1
+            l0, l1, h0, h1 = vat(cross[j], u0), vat(cross[j], u1), vat(cross[j+1], u0), vat(cross[j+1], u1)
+            m = max(1, ceil(Int, max(h0 - l0, h1 - l1) / vs))
+            for i in 1:m
+                t0, t1 = (i - 1) / m, i / m
+                a, b = P(u0, l0 + t0 * (h0 - l0)), P(u1, l1 + t0 * (h1 - l1))
+                c, d = P(u1, l1 + t1 * (h1 - l1)), P(u0, l0 + t1 * (h0 - l0))
+                tri!(a, b, c)
+                tri!(a, c, d)
+            end
+        end
+    end
+end

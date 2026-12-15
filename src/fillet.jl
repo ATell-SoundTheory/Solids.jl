@@ -12,8 +12,10 @@ Round (with radius `r`) or bevel (cutting `d` back along both faces) the edges n
 of names. Outside edges are cut back, inside edges filled. Supported are straight edges
 between two planar faces, and circular edges (or arcs) between surfaces of revolution about
 the circle's axis: planes square to it, cylinders, cones, spheres and tori (the rims of
-holes and bosses, and the edges of turned parts). Where rounded edges meet, the corner is
-the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
+holes and bosses, and the edges of turned parts). Closed edges where curved faces cross (a
+branch pipe on a pipe, a cross hole) are rounded by a ball rolling along both faces: a tube
+about the curve its centre runs on (see `PipeSurface`). Where rounded edges meet, the corner
+is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
 chamfer(s::Solid, edge, d::Real) = _blend(s, edge, Float64(d), :chamfer)
@@ -21,6 +23,20 @@ chamfer(s::Solid, edge, d::Real) = _blend(s, edge, Float64(d), :chamfer)
 function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
     r > 0 || throw(ArgumentError("the size must be positive"))
     names = names isa AbstractString ? [names] : collect(names)
+    # edges where curved faces cross: rounded in place, one after another
+    rest = String[]
+    for n in names
+        found = edges(s, n)
+        isempty(found) && throw(ArgumentError("there is no edge named $n"))
+        any(e -> _crossedge(s, e), found) || (push!(rest, n); continue)
+        kind == :fillet || throw(ArgumentError("edges where curved faces cross can be rounded, not bevelled"))
+        while (k = findfirst(e -> _crossedge(s, e), edges(s, n))) !== nothing
+            s = _crossfillet(s, edges(s, n)[k], r)
+        end
+        any(e -> !_crossedge(s, e) && !_isseam(s, e), edges(s, n)) && push!(rest, n)   # (not seams)
+    end
+    isempty(rest) && return s
+    names = rest
     es = Coedge[]
     for n in names
         found = edges(s, n)

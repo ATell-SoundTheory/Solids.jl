@@ -123,6 +123,7 @@ function _cpointd(C::Traced3, s)
     xd = _solve3((_normal_at(C.S1, x), _normal_at(C.S2, x), d), (0.0, 0.0, _dot(d, d) - _dot(_sub(x, P), dd)))
     _apply(C, x), _mul(_matv(C.Q, xd), C.dir)
 end
+_crange(C::Traced3) = C.ref.closed ? (true, 0.0, 2π) : (false, minmax(C.dir * C.ref.lo, C.dir * C.ref.hi)...)
 _cpoint(C::Traced3, s) = (τ = C.dir * s; _apply(C, _tpoint(C.S1, C.S2, C.ref, C.ref.closed ? mod(τ, 2π) : τ)))
 function _cangle(C::Traced3, p::V3)
     R = C.ref
@@ -298,11 +299,11 @@ function _traceref(pts::Vector{V3}, closed::Bool)
 end
 
 struct _TrK
-    C::Traced3
+    C::_Curve3              # traced, or a fillet's contact curve
 end
 _eval(K::_TrK, s) = _cpoint(K.C, s)
 _par(K::_TrK, x::V3) = _cangle(K.C, x)
-_periodic(K::_TrK) = K.C.ref.closed
+_periodic(K::_TrK) = _crange(K.C)[1]
 
 # the traced meet of two surfaces within a box
 function _tracedmeet(S1::Surface, S2::Surface, lo::V3, hi::V3, tol)
@@ -313,8 +314,9 @@ end
 
 struct _Tr2 <: _Curve2
     S::Surface
-    C::Traced3
-    other::Surface
+    C::_Curve3              # traced, or a fillet's contact curve
+    imp::Function           # a space point -> zero on the curve, changing sign across it
+    closed::Bool
     wind::Int
     ref::Vector{Float64}    # unwrapped angles (surfaces of revolution) at parameter samples
     rlo::Float64
@@ -324,17 +326,39 @@ struct _Tr2 <: _Curve2
     dqmax::Float64
     memo::Dict{Float64,V2}  # domain points by parameter (unshifted), shared by all copies
 end
-const _T2CACHE = Dict{Tuple{Surface,Traced3},_Tr2}()
-function _tr2(S::Surface, C::Traced3)
+const _T2CACHE = Dict{Tuple{Surface,_Curve3},_Tr2}()
+function _tr2(S::Surface, C::_Curve3)
     length(_T2CACHE) > 10_000 && empty!(_T2CACHE)
     get!(() -> _tr2new(S, C), _T2CACHE, (S, C))
 end
-function _tr2new(S::Surface, C::Traced3)
+# a function of space points that is zero on the curve and changes sign across it, on S
+function _crossing(S::Surface, C::Traced3)
     # the other surface (in the curve's frame): the one whose normal is not the face's
-    X = _cpoint(C, C.ref.closed ? 0.0 : C.dir * (C.ref.lo + C.ref.hi) / 2)
+    closed, a, b = _crange(C)
+    X = _cpoint(C, closed ? 0.0 : (a + b) / 2)
     x, n = _unapply(C, X), _mattv(C.Q, _normal_at(S, X))
     other = abs(_dot(n, _normal_at(C.S1, x))) > abs(_dot(n, _normal_at(C.S2, x))) ? C.S2 : C.S1
-    a, b = C.ref.closed ? (0.0, 2π) : minmax(C.dir * C.ref.lo, C.dir * C.ref.hi)
+    p -> _sdist(other, _unapply(C, p))
+end
+function _crossing(S::Surface, C::Contact3)
+    # on the tube: the angle from the contact direction; on the face: the other face's
+    # surface moved by r, at the point moved back to where the spine would be
+    if S isa PipeSurface
+        first = C.S === S.S1
+        return p -> begin
+            x = _plocal(S, p)
+            t = _spnear(S.sp, x)
+            c, _, d1, b1 = _pframe(S, t)
+            w = _sub(x, c)
+            φ = atan(_dot(w, b1), _dot(w, d1))
+            S.r * (first ? φ : _pangle(S, t) - φ)
+        end
+    end
+    p -> (x = _unapply(C, p); _sdist(C.O, _sub(x, _mul(_normal_at(C.S, x), C.k))))
+end
+function _tr2new(S::Surface, C::_Curve3)
+    imp = _crossing(S, C)
+    closed, a, b = _crange(C)
     N = 512
     ts = range(a, b; length = N + 1)
     θs = zeros(N + 1)
@@ -344,17 +368,17 @@ function _tr2new(S::Surface, C::Traced3)
         for k in 2:N+1
             θs[k] = θs[k-1] + mod(θs[k] - θs[k-1] + π, 2π) - π
         end
-        C.ref.closed && (w = round(Int, (θs[end] - θs[1]) / 2π))
+        closed && (w = round(Int, (θs[end] - θs[1]) / 2π))
     end
-    g = _Tr2(S, C, other, w, θs, a, b, 0.0, 0.0, 0.0, Dict{Float64,V2}())
+    g = _Tr2(S, C, imp, closed, w, θs, a, b, 0.0, 0.0, 0.0, Dict{Float64,V2}())
     m = maximum(t -> _norm(_dq(g, t)), range(a, b; length = 257))
-    _Tr2(S, C, other, w, θs, a, b, 0.0, 0.0, m, g.memo)
+    _Tr2(S, C, imp, closed, w, θs, a, b, 0.0, 0.0, m, g.memo)
 end
 
 function _trbase(g::_Tr2, t)
     N = length(g.ref) - 1
     a, b = g.rlo, g.rhi
-    n = g.C.ref.closed ? fld(t - a, b - a) : 0.0
+    n = g.closed ? fld(t - a, b - a) : 0.0
     x = clamp((t - a - n * (b - a)) / ((b - a) / N), 0.0, N - 1e-12)
     k = min(floor(Int, x), N - 1)
     f = x - k
@@ -368,13 +392,14 @@ function _q(g::_Tr2, t)
         q = _q0(g, t)
         length(g.memo) < 100_000 && (g.memo[t] = q)
     end
-    g.S isa PlaneSurface || g.S isa SphereSurface ? q : (q[1] + g.shift, q[2])
+    g.S isa _RevSurface ? (q[1] + g.shift, q[2]) : q
 end
 function _q0(g::_Tr2, t)
     X = _cpoint(g.C, t)
     S = g.S
     S isa PlaneSurface && return _to2d(_frame(S), X)
     S isa SphereSurface && return _proj(S, X)
+    S isa PipeSurface && return _pipe2d(S, X)
     θ = _theta(S, X)
     base = _trbase(g, t)
     (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π), _vpar(S, X))
@@ -384,6 +409,7 @@ function _tmap(g::_Tr2, X::V3, base)
     S = g.S
     S isa PlaneSurface && return _to2d(_frame(S), X)
     S isa SphereSurface && return _proj(S, X)
+    S isa PipeSurface && return _pipe2d(S, X)
     θ = _theta(S, X)
     (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π) + g.shift, _vpar(S, X))
 end
@@ -393,6 +419,11 @@ function _dq(g::_Tr2, t)
     _dmap(g.S, X, Xd)
 end
 _dmap(S::PlaneSurface, X, Xd) = _dir2d(_frame(S), Xd)
+function _dmap(S::PipeSurface, X, Xd)
+    h = 1e-6 * S.r / max(_norm(Xd), 1e-300)
+    a, b = _pipe2d(S, _add(X, _mul(Xd, h))), _pipe2d(S, _sub(X, _mul(Xd, h)))
+    ((a[1] - b[1]) / 2h, (a[2] - b[2]) / 2h)
+end
 function _dmap(S::_RevSurface, X, Xd)
     w = _radial(S, X)
     wd = _sub(Xd, _mul(S.a, _dot(Xd, S.a)))
@@ -422,9 +453,9 @@ function _ddq(g::_Tr2, t)
     a, b, m, c, d = _q(g, t + 2h), _q(g, t + h), _q(g, t), _q(g, t - h), _q(g, t - 2h)
     ((16 * (b[1] + c[1]) - 30 * m[1] - a[1] - d[1]) / (12h^2), (16 * (b[2] + c[2]) - 30 * m[2] - a[2] - d[2]) / (12h^2))
 end
-_retime(g::_Tr2, t0) = _Tr2(g.S, g.C, g.other, g.wind, g.ref, g.rlo, g.rhi, g.shift, Float64(t0), g.dqmax, g.memo)
-_shift(g::_Tr2, d) = _Tr2(g.S, g.C, g.other, g.wind, g.ref, g.rlo, g.rhi, g.shift + d, g.t0, g.dqmax, g.memo)
-_implicit(g::_Tr2) = x -> _sdist(g.other, _unapply(g.C, _to3d(g.S, x)))
+_retime(g::_Tr2, t0) = _Tr2(g.S, g.C, g.imp, g.closed, g.wind, g.ref, g.rlo, g.rhi, g.shift, Float64(t0), g.dqmax, g.memo)
+_shift(g::_Tr2, d) = _Tr2(g.S, g.C, g.imp, g.closed, g.wind, g.ref, g.rlo, g.rhi, g.shift + d, g.t0, g.dqmax, g.memo)
+_implicit(g::_Tr2) = x -> g.imp(_to3d(g.S, x))
 _dqbound(g::_Tr2, lo, hi) = 1.5 * g.dqmax + 1e-9
 
 # probes of a traced curve in a face's domain: the whole curve, by turns on surfaces of

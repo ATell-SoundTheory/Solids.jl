@@ -105,7 +105,7 @@ function _loops2d(s::Solid, f::Face, S::SphereSurface)
         map(l) do e
             e.k == 0 && error("internal: a straight edge on a sphere")
             C = _circle(s, e)
-            if C isa Traced3
+            if C isa Union{Traced3,Contact3}
                 t0 = _cangle(C, s.vertices[e.a])
                 q = _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
                 return Piece(_proj(S, s.vertices[e.a]), _proj(S, s.vertices[e.b]), q.c, q.r, q.φ, q.g)
@@ -123,7 +123,7 @@ end
 
 # Gauss–Bonnet: A / r² + ∑ ∫ κ_g ds + ∑ (exterior angles) = 2π χ, with χ = 1 - holes
 function _facearea(s::Solid, f::Face, S::SphereSurface)
-    any(e -> _circle(s, e) isa Traced3, (e for l in f.loops for e in l if e.k != 0)) && return _sphgreen(S, _loops2d(s, f))
+    any(e -> _circle(s, e) isa Union{Traced3,Contact3}, (e for l in f.loops for e in l if e.k != 0)) && return _sphgreen(S, _loops2d(s, f))
     total = 0.0
     tangent(e, X) = (C = _circle(s, e); _unit(_cross(_arcnormal(s, e), _sub(X, C.c))))
     for l in f.loops, (i, e) in enumerate(l)
@@ -145,7 +145,7 @@ function _facevolume(s::Solid, f::Face, S::SphereSurface)
     va = (0.0, 0.0, 0.0)
     for l in f.loops, e in l
         C = _circle(s, e)
-        if C isa Traced3        # ½∫ x × x' dt along the curve
+        if C isa Union{Traced3,Contact3}        # ½∫ x × x' dt along the curve
             t0 = _cangle(C, s.vertices[e.a])
             φ = sign(e.k) * _sweep(s, e)
             function xd(u)
@@ -297,7 +297,7 @@ function _repole(s::Solid, other::Solid, tol)
         S isa SphereSurface || return f
         planes = Tuple{V3,V3}[(C.c, C.n) for C in (_circle(s, e) for l in f.loops for e in l if e.k != 0) if C isa Circle3]
         # traced edges, and surfaces meeting the sphere in traced curves: the pole stays away
-        pts = V3[p for l in f.loops for e in l if e.k != 0 && _circle(s, e) isa Traced3 for p in _samples(s, e, 32)]
+        pts = V3[p for l in f.loops for e in l if e.k != 0 && _circle(s, e) isa Union{Traced3,Contact3} for p in _samples(s, e, 32)]
         surfs = Surface[]
         for g in other.faces
             K = try

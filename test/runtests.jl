@@ -721,6 +721,28 @@ end
     @test volume(revolve(sk; axis = ((0, -1), (1, 0)))) > 0
 end
 
+@testset "fillets where curved faces cross" begin
+    xaxis = P3.Line(P3.Point(0, 0, 0), P3.Point(1, 0, 0))
+    vcyl(r, h) = cylinder((0, 0, -h / 2), r, h)
+    hcyl(r, h, dx = 0.0) = translate(rotate(vcyl(r, h), xaxis, π / 2), dx, 0, 0)
+    # the volume a fillet adds or removes, as a fine mesh has it
+    function meshvol(s)
+        pts, tris = triangulate(s; n = 512)
+        sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6
+    end
+    for (body, r, adds) in ((vcyl(10, 60) ∪ hcyl(6, 60), 2.0, true),            # a T: inside corners, filled
+                            (vcyl(10, 60) ∪ hcyl(6, 60, 2.5), 1.5, true),       # skew axes
+                            (setdiff(vcyl(10, 60), hcyl(4, 60)), 1.5, false))   # a cross hole: outside edges, cut
+        f = fillet(body, "side|side", r)
+        @test isvalid(f) && count(x -> x.name == "fillet", f.faces) == 4
+        Δ = volume(f) - volume(body)
+        @test (Δ > 0) == adds && isapprox(Δ, meshvol(f) - meshvol(body); rtol = 0.01)
+        @test area(f) < area(body)
+    end
+    @test_throws "too large" fillet(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 30.0)
+    @test_throws "rounded, not bevelled" chamfer(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 1.0)
+end
+
 @testset "hollow" begin
     h = hollow(box((0, 0, 0), (40, 30, 20)), 2.0; open = ["+z"])
     @test isvalid(h) && volume(h) ≈ 40 * 30 * 20 - 36 * 26 * 18
