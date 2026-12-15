@@ -13,13 +13,6 @@ function _regions(s::Sketch)
     rs = regions(s)
     isempty(rs) && throw(ArgumentError("the sketch has no closed regions"))
     rs
-function Solids._sketchloop(s::Sketch)
-    rs = _regions(s)
-    length(rs) == 1 || throw(ArgumentError("a loft's profile sketch must have one closed region"))
-    isempty(rs[1].holes) || throw(ArgumentError("a loft's profile can't have holes yet"))
-    _pieces(rs[1].outer)
-end
-
 end
 
 # faces are named after the sketch entities they come from (side:12, rev:7)
