@@ -251,7 +251,9 @@ function _facevolume(s::Solid, f::Face, S::NurbsSurface)
 end
 function _mesh!(tris, ix, s::Solid, f::Face, S::NurbsSurface, lps, n)
     m = n isa _Res ? n.n : n
-    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), S.su / max(8, m ÷ 2), S.sv / max(2, m ÷ 8), _nurbssign(S, lps) < 0)
+    # (straight along v between two profiles; curved through more, in each span)
+    nv = S.pv == 1 ? max(2, m ÷ 8) : max(8, m ÷ 4) * (length(unique(S.V)) - 1)
+    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), S.su / max(8, m ÷ 2), S.sv / nv, _nurbssign(S, lps) < 0)
 end
 
 # --- NURBS curves (a loft's edges along it) ------------------------------------------------------
@@ -261,6 +263,8 @@ end
 
 A rational B-spline curve of degree `p` with knots `U` (on [0, 1]), control points `P` and
 weights `W`, run the way `dir` says (as the edges of lofts through more than two profiles).
+Its parameter runs over [0.5, 5.5] as a traced curve's does (resolutions by the turn see a
+whole curve as most of one).
 """
 struct Nurbs3 <: _Curve3
     p::Int
@@ -272,7 +276,8 @@ end
 _isellipse(::Nurbs3) = false
 _reversed(C::Nurbs3) = Nurbs3(C.p, C.U, C.P, C.W, -C.dir)
 _movecurve(C::Nurbs3, P, D, flip::Bool) = Nurbs3(C.p, C.U, map(P, C.P), C.W, C.dir)
-_crange(C::Nurbs3) = (false, minmax(0.0, Float64(C.dir))...)
+_crange(C::Nurbs3) = (false, minmax(0.5C.dir, 5.5C.dir)...)
+_nknot(C::Nurbs3, s) = (C.dir * s - 0.5) / 5
 function _nc(C::Nurbs3, t)
     i = _nspan(C.U, C.p, t)
     N, D = _nbasisd(C.U, C.p, i, t)
@@ -287,8 +292,8 @@ function _nc(C::Nurbs3, t)
     X = _mul(A, 1 / w)
     X, _mul(_sub(Ad, _mul(X, wd)), 1 / w)
 end
-_cpoint(C::Nurbs3, s) = _nc(C, C.dir * s)[1]
-_cpointd(C::Nurbs3, s) = ((X, Xd) = _nc(C, C.dir * s); (X, _mul(Xd, C.dir)))
+_cpoint(C::Nurbs3, s) = _nc(C, _nknot(C, s))[1]
+_cpointd(C::Nurbs3, s) = ((X, Xd) = _nc(C, _nknot(C, s)); (X, _mul(Xd, C.dir / 5)))
 function _cangle(C::Nurbs3, p::V3)
     ts = range(-0.1, 1.1; length = 121)
     t = ts[argmin([_norm(_sub(_nc(C, t)[1], p)) for t in ts])]
@@ -298,7 +303,7 @@ function _cangle(C::Nurbs3, p::V3)
         t += dt
         abs(dt) < 1e-15 && break
     end
-    C.dir * t
+    C.dir * (0.5 + 5t)
 end
 _oncurve(C::Nurbs3, p::V3, tol) = _norm(_sub(_cpoint(C, _cangle(C, p)), p)) <= tol
 function _circleid!(cs::AbstractVector, C::Nurbs3, tol)
@@ -311,7 +316,7 @@ function _circleid!(cs::AbstractVector, C::Nurbs3, tol)
 end
 # on a patch, such an edge is a line of constant u: what crosses it is u
 function _crossing(S::NurbsSurface, C::Nurbs3)
-    u0 = round(_nnear(S, _cpoint(C, C.dir * 0.5))[1])
+    u0 = round(_nnear(S, _cpoint(C, C.dir * 3.0))[1])
     p -> _nnear(S, p)[1] - u0
 end
 # on another surface (a plane through a seam of a loft): the offset across the curve in the
