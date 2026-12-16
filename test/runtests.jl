@@ -864,6 +864,29 @@ end
     et = fillet(twisted, "end|side:1", 0.2)
     @test isvalid(et) && count(f -> f.name == "fillet", et.faces) == 1 && volume(et) < volume(twisted)
     @test_throws "runs into a fillet" fillet(ef, "end|side:2", 2.0)
+    # edges of a cap meeting at corners, rounded together: mitred where the tubes meet (from
+    # where both touch the cap), the deeper one cut off below by the other's side; as the same
+    # frusta of planes (their fillets overlapping), square and oblong (unequal slopes)
+    function planefrustum(a0, b0, a1, b1, h)
+        q = box((-50, -50, 0), (50, 50, h))
+        for (n, o) in (((0.0, -h, b0 - b1), (0.0, -b0, 0.0)), ((h, 0.0, a0 - a1), (a0, 0.0, 0.0)), ((0.0, h, b0 - b1), (0.0, b0, 0.0)), ((-h, 0.0, a0 - a1), (-a0, 0.0, 0.0)))
+            q = setdiff(q, Solids._halfsolid(Solids.PlaneSurface(Solids._plane(Solids._unit(n), o)), 400.0))
+        end
+        nm(f) = (n = Solids._normal_at(f.surface, q.vertices[f.loops[1][1].a]); n[3] > 0.99 ? "top" : n[3] < -0.99 ? "bottom" : n[2] < -0.5 ? "s1" : n[1] > 0.5 ? "s2" : n[2] > 0.5 ? "s3" : "s4")
+        Solid(q.vertices, q.circles, [Face(f.surface, f.loops, nm(f)) for f in q.faces])
+    end
+    rc(a, b) = [segment2d((-a, -b), (a, -b)), segment2d((a, -b), (a, b)), segment2d((a, b), (-a, b)), segment2d((-a, b), (-a, -b))]
+    for (a0, b0, a1, b1, k) in ((20.0, 20.0, 12.0, 12.0, 2), (20.0, 20.0, 12.0, 12.0, 4), (20.0, 15.0, 12.0, 5.0, 2))
+        gd = [[(x * a0, y * b0, 0.0), (x * a1, y * b1, 60.0)] for (x, y) in ((-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0))]
+        lz = loft([(rc(a0, b0), nothing), (rc(a1, b1), up(60))]; guides = gd)
+        cz = fillet(lz, ["end|side:$i" for i in 1:k], 2.0)
+        q = planefrustum(a0, b0, a1, b1, 60.0)
+        @test isvalid(cz) && count(f -> f.name == "fillet", cz.faces) == k &&
+              isapprox(volume(lz) - volume(cz), volume(q) - volume(fillet(q, ["s$i|top" for i in 1:k], 2.0)); rtol = 1e-7)
+    end
+    tb = fillet(twisted, ["side:$k|start" for k in 1:4], 0.2)
+    @test isvalid(tb) && count(f -> f.name == "fillet", tb.faces) == 4
+    @test_throws "three edges" fillet(fz, ["end|side:1", "end|side:2", "side:1|side:2"], 2.0)
     # a rim along fillets of the edges up the sides (rounded first): the ball rolls over
     # their tubes too, round the corners; a square's by Pappus (the spandrel r²(1 - π/4) along
     # the straight runs, and swept round each corner at 2 - k r from its axis)

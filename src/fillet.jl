@@ -18,7 +18,8 @@ about the curve its centre runs on (see `PipeSurface`), and so are the edges of 
 along the smooth closed chain an edge is in (a loft's rim, the edge where a boss meets its
 side, a rim running along fillets of the edges up the sides, rounded before), or an open
 edge from one face to another (a loft's edge from cap to cap, or along a cap from corner to
-corner: the tube is cut off by those faces; not yet where they are fillets). Edges of lofts'
+corner: the tube is cut off by those faces; not yet where they are fillets; such edges
+meeting at corners, rounded together, are mitred where their tubes meet). Edges of lofts'
 faces, and closed edges where curved faces cross, are bevelled by a tool lofted through sections square to them (a ring round a
 closed chain), taken away at outside edges and added at inside ones (cut off by the flat
 faces an open edge ends on); their faces must meet at an angle, not almost smoothly.
@@ -34,6 +35,7 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
     names = names isa AbstractString ? [names] : collect(names)
     # edges where curved faces cross: rounded in place, one after another
     rest = String[]
+    opens = String[]
     original = Set(edgenames(s))
     for n in names
         found = edges(s, n)
@@ -50,9 +52,10 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
             if ch !== nothing
                 s = _chainfillet(s, ch[1], r)
             else
-                # an open edge (a loft's edge from cap to cap)
+                # an open edge (a loft's edge from cap to cap, or along a cap): with the others
+                # given, which may meet it at corners
                 found[1].a != found[1].b || throw(ArgumentError("can't round this edge"))
-                s = _openfillet(s, found[1], r)
+                push!(opens, n)
             end
             continue
         end
@@ -68,6 +71,17 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
             end
         end
         any(e -> !_crossedge(s, e) && !_isseam(s, e), edges(s, n)) && push!(rest, n)   # (not seams)
+    end
+    if !isempty(opens)
+        es = [first(edges(s, n)) for n in opens]
+        meet = any(i -> any(j -> j != i && !isdisjoint((es[i].a, es[i].b), (es[j].a, es[j].b)), eachindex(es)), eachindex(es))
+        if meet
+            s = _openfillets(s, es, r)
+        else
+            for n in opens
+                s = _openfillet(s, first(edges(s, n)), r)
+            end
+        end
     end
     isempty(rest) && return s
     names = rest
