@@ -780,6 +780,11 @@ end
     twisted = loft([(sq(2), nothing), (sq(1.2), up(6))]; guides = [[(-2.0, -2.0, 0.0), (1.2, -1.2, 6.0)]])
     corners = fillet(twisted, ["side:1|side:2", "side:2|side:3", "side:3|side:4", "side:1|side:4"], 0.2)
     @test isvalid(corners) && count(f -> f.name == "fillet", corners.faces) == 4 && volume(corners) < volume(twisted)
+    # (meshes keep to the tubes up to their ends, which planes cut aslant)
+    pts, tris, fi = facetriangles(corners; n = 96, tol = 0.001)
+    tubes = [k for (k, f) in enumerate(corners.faces) if f.name == "fillet"]
+    @test maximum(abs(Solids._sdist(corners.faces[fi[i]].surface, Solids._mul(Solids._add(Solids._add(pts[t[1]], pts[t[2]]), pts[t[3]]), 1 / 3)))
+                  for (i, t) in enumerate(tris) if fi[i] in tubes) < 0.003
     # (where its faces meet smoothly at one end, the fillet narrows to nothing there)
     rt = loft([([circle2d((0, 0), 2)], nothing), ([segment2d((-2.5, -1.2), (2.5, -1.2)), segment2d((2.5, -1.2), (2.5, 1.2)), segment2d((2.5, 1.2), (-2.5, 1.2)), segment2d((-2.5, 1.2), (-2.5, -1.2))], up(4))])
     @test isvalid(fillet(rt, "side:1|side:2", 0.2))

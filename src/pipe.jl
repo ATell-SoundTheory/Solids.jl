@@ -633,6 +633,26 @@ function _stripmesh!(tris, ix, lps, Pm, su, sv, flip)
     pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : (p,))]
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
     us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / su) + 1)))]))
+    # (a curved piece steep in the domain, as a tube's end cut by a plane, needs breaks along
+    # it too: else a strip's chord across it cuts the surface)
+    ends = Set(u for p in pieces for u in (p.a[1], p.b[1]))
+    for p in pieces
+        _isgen(p) || continue
+        dv, du = abs(p.b[2] - p.a[2]) / sv, abs(p.b[1] - p.a[1]) / su
+        dv > du || continue
+        k = ceil(Int, dv)
+        k > 1 && append!(us, (_at(p, t)[1] for t in range(0.0, 1.0; length = k + 1)[2:end-1]))
+    end
+    # (breaks crowding others dropped, but never a piece's end)
+    sort!(unique!(us))
+    kept = Float64[]
+    for u in us
+        if u in ends || isempty(kept) || u - kept[end] > 0.05 * su
+            !(u in ends) || isempty(kept) || kept[end] in ends || u - kept[end] > 0.05 * su || pop!(kept)
+            push!(kept, u)
+        end
+    end
+    us = kept
     vat(p, u) = _isgen(p) ? _vatu(p, u) : p.a[1] == p.b[1] ? p.a[2] : p.a[2] + (u - p.a[1]) / (p.b[1] - p.a[1]) * (p.b[2] - p.a[2])
     P(u, v) = get!(ix, Pm(u, v))
     tri!(a, b, c) = (a != b && b != c && a != c) && push!(tris, flip ? (a, c, b) : (a, b, c))
