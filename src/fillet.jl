@@ -122,6 +122,20 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
     cut, add = Solid[], Solid[]
     for e in es
         f1, f2, _ = _edgefaces(s, e)
+        # (a straight edge between planes: the fillet's contact lines must be on the faces)
+        if e.k == 0 && f1.surface isa PlaneSurface && f2.surface isa PlaneSurface
+            g1, g2, eo = _edgefaces(s, e)
+            pa, pb = s.vertices[eo.a], s.vertices[eo.b]
+            mid = _mul(_add(pa, pb), 0.5)
+            u1, u2, cv = _wedge(g1, g2, mid, _unit(_sub(pb, pa)))
+            φ = acos(clamp(_dot(u1, u2), -1.0, 1.0))
+            a = kind == :chamfer ? r : r / tan(φ / 2)
+            tl = 1e3 * _tol(s)
+            for (g, u) in ((g1, u1), (g2, u2))
+                _locate3(_FaceData(s, g), _add(mid, _mul(u, a)), tl) == :outside &&
+                    throw(ArgumentError("the $(kind == :fillet ? "radius" : "distance") is too large for the edge $(edgename(s, e)) (the $(kind) would run off its faces)"))
+            end
+        end
         # an outside edge that runs into another face (a wall, the side of a hole) is rounded
         # up to that face, as if the fillet went on and was cut off by it: the tool reaches
         # well past the end and is trimmed by the face's surface, on the edge's side

@@ -557,6 +557,7 @@ end
     @test isvalid(f) && volume(f) ≈ 1000 - 10 * spandrel(2, π / 2)
     @test volume(chamfer(b, "+x|+y", 2)) ≈ 980
     @test_throws ArgumentError fillet(b, "+x|-x", 1)
+    @test_throws "run off its faces" fillet(box((0, 0, 0), (20, 20, 10)), "+x|+z", 15)
     # where three edges rounded together meet, the ball touching all three faces: a box's
     # corner (the octant of the ball in the cube of side r there), and Steiner's formula for
     # whole parallel bodies (a box, a prism over a triangle: V(Q) + A(Q) r + M(Q) r² + 4πr³/3
