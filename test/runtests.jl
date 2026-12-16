@@ -862,6 +862,17 @@ end
     X = Solids._unit(Solids._sub(B, A))
     cut = transform(box((-9, -9, 0), (9, 9, 9)), Solids._framemotor(A, X, (1.0, 0.0, 0.0)))
     @test isvalid(cf) && volume(fr) - volume(cf) ≈ volume(intersect(fr, cut))
+    # inside edges filled: an L's along its length (cut off by the caps, which grow), a boss's
+    # rim on a plate (Pappus: d²/2 at radius 2 + d/3)
+    pl(ps) = [segment2d(ps[i], ps[mod1(i + 1, length(ps))]) for i in eachindex(ps)]
+    Lp = pl([(0.0, 0.0), (4.0, 0.0), (4.0, 1.0), (1.0, 1.0), (1.0, 4.0), (0.0, 4.0)])
+    Ls = loft([(Lp, nothing), (Lp, up(5))])
+    cL = chamfer(Ls, "side:3|side:4", 0.3)
+    @test isvalid(cL) && volume(cL) - volume(Ls) ≈ 0.3^2 / 2 * 5 && count(f -> f.name == "chamfer", cL.faces) == 1 &&
+          count(f -> f.name in ("start", "end"), cL.faces) == 2
+    pb = box((-5, -5, -1), (5, 5, 0)) ∪ loft([([circle2d((0, 0), 2)], up(-0.5)), ([circle2d((0, 0), 2)], up(3))])
+    cb = chamfer(pb, "+z|side:1", 0.3)
+    @test isvalid(cb) && isapprox(volume(cb) - volume(pb), 0.3^2 / 2 * 2π * (2 + 0.3 / 3); rtol = 1e-6)
     duct = loft([([circle2d((0, 0), 2)], nothing), (sq(2), up(4))])
     @test_throws "almost smoothly" chamfer(duct, "side:1|side:2", 0.2)
     # hollow lofts: the sides moved in exactly (offset patches), the seams moved with them
@@ -967,7 +978,11 @@ end
     @test isvalid(hT) && volume(hT) ≈ volume(T) - volume(fillet(vcyl(9, 58) ∪ hcyl(5, 58), "side|side", 3.0))
     @test isvalid(hollow(T, 1.0; open = ["top", "bottom"]))
     @test_throws "too large" fillet(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 30.0)
-    @test_throws "rounded, not bevelled" chamfer(vcyl(10, 60) ∪ hcyl(6, 60), "side|side", 1.0)
+    # bevelled: by rings round both inside rims (added)
+    X = vcyl(10, 60) ∪ hcyl(6, 60)
+    cX = chamfer(X, "side|side", 1.0)
+    @test isvalid(cX) && count(f -> f.name == "chamfer", cX.faces) == 4 && volume(cX) > volume(X) &&
+          isapprox(volume(cX) - volume(X), meshvol(cX) - meshvol(X); rtol = 0.01)
 end
 
 @testset "hollow" begin

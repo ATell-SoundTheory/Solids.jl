@@ -378,10 +378,10 @@ end
 # A chamfer tool's section at E on an edge with tangent T between faces f1, f2 (surfaces S1,
 # S2, which may be composites of smooth pieces): the triangle of the points of both faces at
 # distance d from E square to the edge (the chord pushed past both faces, so that the chamfer
-# crosses them) and a point outside the corner, with its frame; its corners in space; and the
-# chord's ends on the faces.
-_convexat(f1, f2, E, T) = _wedge(f1, f2, E, T)[3] || throw(ArgumentError("inside edges of lofted faces can't be bevelled yet"))
-function _chamfersection(f1, f2, S1, S2, E, T, d)
+# crosses them) and a point beyond the corner (outside an outside edge, σ = 1, to be taken
+# away; inside an inside one, σ = -1, to be added), with its frame; its corners in space; and
+# the chord's ends on the faces.
+function _chamfersection(f1, f2, S1, S2, E, T, d, σ)
     function onface(S, x)
         for _ in 1:40
             w = _sub(x, E)
@@ -400,7 +400,7 @@ function _chamfersection(f1, f2, S1, S2, E, T, d)
     m = (c1, c2)
     w = _unit(_sub(c1, c2))
     c1, c2 = _add(c1, _mul(w, 0.5d)), _sub(c2, _mul(w, 0.5d))
-    o = _add(E, _mul(_unit(_add(n1, n2)), 2d))
+    o = _add(E, _mul(_unit(_add(n1, n2)), 2σ * d))
     x = _unit(_sub(c1, E))
     y = _cross(T, x)
     q(p) = (_dot(_sub(p, E), x), _dot(_sub(p, E), y))
@@ -436,9 +436,23 @@ function _loftchamfer(s::Solid, e::Coedge, d::Float64)
     tan(t) = _unit(_sub(pt(t + h), pt(t - h)))
     speed = _norm(_sub(pt(s1), pt(s0))) / abs(s1 - s0) + 1e-300
     ext = 2d / speed * sign(s1 - s0)
-    _convexat(f1, f2, pt((s0 + s1) / 2), tan((s0 + s1) / 2))
-    tool = _chambertool(t -> _chamfersection(f1, f2, f1.surface, f2.surface, pt(t), tan(t), d), s0 - ext, s1 + ext, d)
-    setdiff(s, _rename(tool, Dict(nm => "chamfer" for nm in facenames(tool))))
+    σ = _wedge(f1, f2, pt((s0 + s1) / 2), tan((s0 + s1) / 2))[3] ? 1 : -1
+    tool = _chambertool(t -> _chamfersection(f1, f2, f1.surface, f2.surface, pt(t), tan(t), d, σ), s0 - ext, s1 + ext, d)
+    tool = _rename(tool, Dict(nm => "chamfer" for nm in facenames(tool)))
+    if σ < 0
+        # (added: cut off by the planes of the faces where the edge ends, which it reaches past)
+        L = 4 * (1 + maximum(p -> maximum(abs, p), s.vertices))
+        for v in (e.a, e.b)
+            g = findfirst(f -> f !== f1 && f !== f2 && any(l -> any(x -> x.a == v, l), f.loops), s.faces)
+            (g !== nothing && s.faces[g].surface isa PlaneSurface) || throw(ArgumentError("can't bevel this edge: it doesn't end on flat faces"))
+            p = s.vertices[v]
+            n = _normal_at(s.faces[g].surface, p)
+            x = _unit(_cross(n, abs(n[1]) < 0.9 ? (1.0, 0.0, 0.0) : (0.0, 1.0, 0.0)))
+            cut = transform(box((-L, -L, 0), (L, L, L)), _framemotor(p, x, _cross(_mul(n, -1.0), x)))
+            tool = intersect(tool, _rename(cut, Dict(nm => s.faces[g].name for nm in facenames(cut))))
+        end
+    end
+    _chamferwith(s, tool, σ)
 end
 
 # Bevel a closed smooth chain of edges (a loft's rim; coedges as a loop of a face has them):
@@ -454,22 +468,24 @@ function _rimchamfer(s::Solid, chain::Vector{Coedge}, d::Float64)
     lens = [sum(k -> _norm(_sub(_eval(K, a + (b - a) * k / 64), _eval(K, a + (b - a) * (k - 1) / 64))), 1:64) for (K, a, b) in Ks]
     acc = cumsum([0.0; lens])
     Ltot = acc[end]
+    K, a, b = Ks[1]
+    σ = _wedge(F1[1], F2[1], _eval(K, (a + b) / 2), _unit(_sub(_eval(K, (a + b) / 2 + 1e-5), _eval(K, (a + b) / 2 - 1e-5))))[3] ? 1 : -1
     function sec(t)
         t = mod(t, Ltot)
         i = clamp(searchsortedlast(acc, t), 1, length(chain))
         K, a, b = Ks[i]
         θ = a + (b - a) * (t - acc[i]) / lens[i]
         h = 1e-5 * (abs(b - a) + 1)
-        _chamfersection(F1[i], F2[i], S1, S2, _eval(K, θ), _unit(_sub(_eval(K, θ + h), _eval(K, θ - h))), d)
+        _chamfersection(F1[i], F2[i], S1, S2, _eval(K, θ), _unit(_sub(_eval(K, θ + h), _eval(K, θ - h))), d, σ)
     end
-    K, a, b = Ks[1]
-    _convexat(F1[1], F2[1], _eval(K, (a + b) / 2), _unit(_sub(_eval(K, (a + b) / 2 + 1e-5), _eval(K, (a + b) / 2 - 1e-5))))
     halves = [_chambertool(sec, 0.0, Ltot / 2, d), _chambertool(sec, Ltot / 2, Ltot, d)]
     ring = _weld(halves, ("start", "end"))
     problems = check(ring)
     isempty(problems) || throw(ArgumentError("can't bevel this rim: " * join(first(problems, 3), "; ")))
-    setdiff(s, _rename(ring, Dict(nm => "chamfer" for nm in facenames(ring))))
+    _chamferwith(s, _rename(ring, Dict(nm => "chamfer" for nm in facenames(ring))), σ)
 end
+# the tool taken away (at outside edges) or added (inside)
+_chamferwith(s, tool, σ) = σ > 0 ? setdiff(s, tool) : union(s, tool)
 
 # solids joined where faces of theirs (named `drop`) coincide: those faces gone, the vertices
 # there merged (the faces' edges, the same on both sides, then shared)

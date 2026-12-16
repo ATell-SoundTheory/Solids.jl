@@ -17,9 +17,10 @@ branch pipe on a pipe, a cross hole) are rounded by a ball rolling along both fa
 about the curve its centre runs on (see `PipeSurface`), and so are the edges of lofts' faces
 along the smooth closed chain an edge is in (a loft's rim, the edge where a boss meets its
 side), or an open edge from one flat face to another (a loft's edge from cap to cap: the
-tube is cut off by their planes). Edges of lofts' faces are bevelled by a tool lofted
-through sections square to them (a ring round a rim), their faces meeting at an angle (not
-almost smoothly) and the edges outside ones.
+tube is cut off by their planes). Edges of lofts' faces, and closed edges where curved
+faces cross, are bevelled by a tool lofted through sections square to them (a ring round a
+closed chain), taken away at outside edges and added at inside ones (cut off by the flat
+faces an open edge ends on); their faces must meet at an angle, not almost smoothly.
 Where rounded edges meet, the corner
 is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
@@ -54,9 +55,15 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
             continue
         end
         any(e -> _crossedge(s, e), found) || (push!(rest, n); continue)
-        kind == :fillet || throw(ArgumentError("edges where curved faces cross can be rounded, not bevelled"))
         while (k = findfirst(e -> _crossedge(s, e), edges(s, n))) !== nothing
-            s = _crossfillet(s, edges(s, n)[k], r)
+            if kind == :fillet
+                s = _crossfillet(s, edges(s, n)[k], r)
+            else
+                # (bevelled by a ring round the closed chain the edge is in)
+                ch = _smoothchain(s, edges(s, n)[k])
+                ch === nothing && throw(ArgumentError("edges where curved faces cross can be bevelled where they close round"))
+                s = _rimchamfer(s, ch[1], r)
+            end
         end
         any(e -> !_crossedge(s, e) && !_isseam(s, e), edges(s, n)) && push!(rest, n)   # (not seams)
     end
@@ -166,8 +173,11 @@ _unit2(v) = (n = hypot(v[1], v[2]); (v[1] / n, v[2] / n))
 function _edgetangent(s::Solid, e::Coedge, v::Int)
     e.k == 0 && return _unit(_sub(s.vertices[e.b], s.vertices[e.a]))
     C = _circle(s, e)
-    C isa Circle3 || return nothing
-    _unit(_cross(C.n, _sub(s.vertices[v], C.c)))
+    C isa Circle3 && return _unit(_cross(C.n, _sub(s.vertices[v], C.c)))
+    # (other curves: a one-sided difference of second order along the edge from its end)
+    K, a, b = _curve(s, e)
+    t, h = v == e.a ? (a, 1e-4 * (b - a)) : (b, -1e-4 * (b - a))
+    _unit(_mul(_add(_sub(_mul(_eval(K, t + h), 4.0), _mul(_eval(K, t), 3.0)), _mul(_eval(K, t + 2h), -1.0)), sign(h)))
 end
 function _tangentat(s::Solid, e::Coedge, v::Int, x::Coedge)
     d1, d2 = _edgetangent(s, e, v), _edgetangent(s, x, v)
