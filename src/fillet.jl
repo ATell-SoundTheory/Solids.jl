@@ -16,7 +16,8 @@ holes and bosses, and the edges of turned parts). Closed edges where curved face
 branch pipe on a pipe, a cross hole) are rounded by a ball rolling along both faces: a tube
 about the curve its centre runs on (see `PipeSurface`), and so are the edges of lofts' faces
 along the smooth closed chain an edge is in (a loft's rim, the edge where a boss meets its
-side). Where rounded edges meet, the corner
+side), or an open edge from one flat face to another (a loft's edge from cap to cap: the
+tube is cut off by their planes). Where rounded edges meet, the corner
 is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
@@ -37,8 +38,13 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
         if !any(e -> _crossedge(s, e), found) && any(e -> any(f -> f.surface isa NurbsSurface, _edgefaces(s, e)[1:2]), found)
             kind == :fillet || throw(ArgumentError("edges of lofted faces can be rounded, not bevelled"))
             ch = _smoothchain(s, found[1])
-            ch === nothing && throw(ArgumentError("edges of lofted faces can be rounded only along closed smooth chains yet (no sharp corners)"))
-            s = _chainfillet(s, ch[1], r)
+            if ch !== nothing
+                s = _chainfillet(s, ch[1], r)
+            else
+                # an open edge (a loft's edge from cap to cap)
+                found[1].a != found[1].b || throw(ArgumentError("can't round this edge"))
+                s = _openfillet(s, found[1], r)
+            end
             continue
         end
         any(e -> _crossedge(s, e), found) || (push!(rest, n); continue)

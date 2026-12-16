@@ -773,6 +773,16 @@ end
     @test isvalid(gd) && length(along) == 8 && all(((a, b),) -> abs(mod(atan(b[2], b[1]) - atan(a[2], a[1]) + π, 2π) - π) < 1e-9, along)
     hyp = loft([([circle2d((0, 0), 10)], nothing), ([circle2d((0, 0), 10)], up(30))]; guides = [[(10.0, 0.0, 0.0), (0.0, 10.0, 30.0)]])
     @test isvalid(hyp) && volume(hyp) ≈ 2000π
+    # a loft's edges from cap to cap: the tube cut off by the caps' planes (a prism's
+    # corner exactly; all four of a twisted tower's)
+    prism = loft([(sq(1), nothing), (sq(1), up(3))])
+    @test volume(prism) - volume(fillet(prism, "side:1|side:2", 0.2)) ≈ 0.04 * (4 - π) / 4 * 3
+    twisted = loft([(sq(2), nothing), (sq(1.2), up(6))]; guides = [[(-2.0, -2.0, 0.0), (1.2, -1.2, 6.0)]])
+    corners = fillet(twisted, ["side:1|side:2", "side:2|side:3", "side:3|side:4", "side:1|side:4"], 0.2)
+    @test isvalid(corners) && count(f -> f.name == "fillet", corners.faces) == 4 && volume(corners) < volume(twisted)
+    # (where its faces meet smoothly at one end, the fillet narrows to nothing there)
+    rt = loft([([circle2d((0, 0), 2)], nothing), ([segment2d((-2.5, -1.2), (2.5, -1.2)), segment2d((2.5, -1.2), (2.5, 1.2)), segment2d((2.5, 1.2), (-2.5, 1.2)), segment2d((-2.5, 1.2), (-2.5, -1.2))], up(4))])
+    @test isvalid(fillet(rt, "side:1|side:2", 0.2))
     # holes: lofted on their own, the caps with holes (a tube; outer minus hole)
     tube = loft([([circle2d((0, 0), 20)], nothing, [[circle2d((0, 0), 10)]]), ([circle2d((0, 0), 20)], up(40), [[circle2d((0, 0), 10)]])])
     @test isvalid(tube) && volume(tube) ≈ π * 300 * 40 && count(f -> startswith(f.name, "hole1:side"), tube.faces) == 2

@@ -18,15 +18,32 @@ struct _Spine{K<:_Curve3}
     step::Float64                          # the largest distance between samples
     reach::Float64                         # within it of the spine, the nearest point is unique
     last::Base.RefValue{Tuple{V3,Float64}} # the last point located, and its parameter
+    ds::Vector{V3}                         # the derivatives at the samples
+    hs::Vector{V3}                         # finer samples (the spine between them: cubics)
+    hd::Vector{V3}                         # and their derivatives
 end
+# (the spine is evaluated by cubic Hermite interpolation of exact samples, fine enough to be
+# within rounding of the curve: exact points of traced curves cost Newton steps on both
+# surfaces, each finding nearest points of patches)
+const _SPINEFINE = 2048
 function _Spine(C::K) where {K<:_Curve3}
     closed, a, b = _crange(C)
     N = 512
     ts = collect(range(a, b; length = N + 1))
     closed && pop!(ts)
-    ps = [_cpoint(C, t) for t in ts]
+    M = _SPINEFINE
+    fs = collect(range(a, b; length = M + 1))
+    closed && pop!(fs)
+    h = (b - a) / M
+    hs = [_cpoint(C, t) for t in fs]
+    # derivatives by fourth-order differences of exact points (a quarter of the spacing)
+    δ = h / 4
+    hd = [_mul(_sub(_mul(_sub(_cpoint(C, t + δ), _cpoint(C, t - δ)), 8.0), _sub(_cpoint(C, t + 2δ), _cpoint(C, t - 2δ))), 1 / 12δ) for t in fs]
+    ps = hs[1:(M ÷ N):end]
+    ds = hd[1:(M ÷ N):end]
+    closed || (length(ps) == N + 1 || (ps = [ps; hs[end]]; ds = [ds; hd[end]]))
     step = maximum(k -> _norm(_sub(ps[k+1], ps[k])), 1:length(ps)-1)
-    _Spine{K}(C, closed, a, b, ts, ps, step, _reach(ps, closed), Ref(((Inf, Inf, Inf), 0.0)))
+    _Spine{K}(C, closed, a, b, ts, ps, step, _reach(ps, closed), Ref(((Inf, Inf, Inf), 0.0)), ds, hs, hd)
 end
 # a lower bound of the spine's reach (its tubular neighbourhood): the least radius of
 # curvature, and half the least distance between parts of it more than half a turn of that
@@ -53,7 +70,20 @@ function _reach(ps::Vector{V3}, closed::Bool)
 end
 _crange(C::Quartic3) = (true, 0.0, 2π)
 _period(sp::_Spine) = sp.b - sp.a
-_spt(sp::_Spine, t) = _cpoint(sp.C, sp.closed ? sp.a + mod(t - sp.a, _period(sp)) : t)
+function _spt(sp::_Spine, t)
+    T = _period(sp)
+    sp.closed && (t = sp.a + mod(t - sp.a, T))
+    (sp.a <= t <= sp.b) || return _cpoint(sp.C, t)        # (beyond an open spine's ends)
+    M = length(sp.hs) - (sp.closed ? 0 : 1)
+    h = T / M
+    u = (t - sp.a) / h
+    k = clamp(floor(Int, u), 0, M - 1)
+    s = u - k
+    i, j = k + 1, sp.closed ? mod1(k + 2, M) : k + 2
+    p0, p1, m0, m1 = sp.hs[i], sp.hs[j], _mul(sp.hd[i], h), _mul(sp.hd[j], h)
+    s2, s3 = s^2, s^3
+    _add(_add(_mul(p0, 2s3 - 3s2 + 1), _mul(m0, s3 - 2s2 + s)), _add(_mul(p1, -2s3 + 3s2), _mul(m1, s3 - s2)))
+end
 # the point, first and second derivatives (fourth-order central differences: the curves are
 # smooth)
 function _spd(sp::_Spine, t)
@@ -73,14 +103,18 @@ function _spnear(sp::_Spine, x::V3)
     # (distance and normal ask for the same point in turn)
     lx, lt = sp.last[]
     lx == x && return lt
+    ts = _spsample(sp, x)
     if _norm(_sub(lx, x)) < 0.25 * sp.reach
         t = _spnewton(sp, x, lt)
-        if _norm(_sub(_spt(sp, t), x)) < sp.reach
+        # (kept if no farther than the nearest sample: Newton from afar may stop at an end
+        # of an open spine)
+        d = _norm(_sub(_spt(sp, t), x))
+        if d < sp.reach && d <= _norm(_sub(_spt(sp, ts), x)) + 1e-9 * (1 + sp.step)
             sp.last[] = (x, t)
             return t
         end
     end
-    t = _spnewton(sp, x, _spsample(sp, x))
+    t = _spnewton(sp, x, ts)
     sp.last[] = (x, t)
     t
 end

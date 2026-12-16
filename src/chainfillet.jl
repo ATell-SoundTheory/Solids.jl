@@ -223,3 +223,153 @@ function _crossparam(Ci::Contact3, s::Solid, x::Coedge, sp::_Spine)
     dist(t) <= 1e-6 * (1 + _norm(a)) || throw(ArgumentError("can't round this edge: the fillet doesn't cross an edge ending on it"))
     t
 end
+
+# Round an open edge whose ends are on flat faces (a loft's edge from cap to cap): the tube
+# between both faces' contact curves, cut off by the end faces' planes, whose loops then run
+# round the tube's end (the short arc where its plane cuts the tube) instead of the corner.
+function _openfillet(s::Solid, e::Coedge, r::Float64)
+    scale = 1.0 + maximum(p -> maximum(abs, p), s.vertices; init = 0.0)
+    tol = 1e-9 * scale
+    f1, f2, e = _edgefaces(s, e)
+    S1, S2 = f1.surface, f2.surface
+    vs, ve = e.a, e.b
+    # at each end: the face there (flat) and the edges of f1 and f2 that end there
+    function endof(v)
+        fs = [f for f in s.faces if f !== f1 && f !== f2 && any(l -> any(x -> v in (x.a, x.b), l), f.loops)]
+        length(fs) == 1 && fs[1].surface isa PlaneSurface ||
+            throw(ArgumentError("can't round this edge: its ends must be on one flat face each"))
+        at = [x for f in s.faces for l in f.loops for x in l if v in (x.a, x.b)]
+        length(unique(x -> minmax(x.a, x.b) .* (x.k == 0 ? 1 : abs(x.k)), at)) == 3 ||
+            throw(ArgumentError("can't round this edge: other edges end where it does"))
+        fs[1]
+    end
+    Gs, Ge = endof(vs), endof(ve)
+    pts = _samples(s, e, 64)
+    p = length(pts) > 2 ? pts[cld(length(pts), 2)] : _mul(_add(s.vertices[vs], s.vertices[ve]), 0.5)
+    tdir = e.k == 0 ? _unit(_sub(s.vertices[ve], s.vertices[vs])) : (C = _oriented(s, e); _unit(_ctan(C, _cangle(C, p))))
+    _, _, convex = _wedge(f1, f2, p, tdir)
+    σ = convex ? 1 : -1
+    O1, O2 = _filletoffset(S1, σ * r), _filletoffset(S2, σ * r)
+    q = try
+        _meet([O1, O2], p, scale)
+    catch
+        throw(ArgumentError("the radius is too large for this edge"))
+    end
+    box = [x for x in [pts; s.vertices[ve]]]
+    m = 3r + 1e-6 * scale
+    lo = ntuple(k -> minimum(x -> x[k], box) - m, 3)
+    hi = ntuple(k -> maximum(x -> x[k], box) + m, 3)
+    cands = _tracedmeet(O1, O2, lo, hi, tol)
+    k = findfirst(K -> _oncurve(K.C, q, 1e-6 * scale), cands)
+    k === nothing && throw(ArgumentError("the radius is too large for this edge (no path for the ball)"))
+    sp = _Spine(_alongas(cands[k].C, cands[k].C, q, tdir))
+    ID = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    O3 = (0.0, 0.0, 0.0)
+    C1 = Contact3(sp, S1, O2, σ * r, 1, ID, O3)
+    C2 = Contact3(sp, S2, O1, σ * r, 1, ID, O3)
+    # where each contact curve crosses each end's plane (the first and last crossing)
+    function cross(Ci, G, first::Bool)
+        g(t) = _sdist(G.surface, _cpoint(Ci, t))
+        ts = range(sp.a, sp.b; length = 1025)
+        idx = first ? (1:length(ts)-1) : (length(ts)-1:-1:1)
+        for i in idx
+            a, b = ts[i], ts[i+1]
+            ga, gb = g(a), g(b)
+            (ga > 0) == (gb > 0) && continue
+            for _ in 1:80
+                mm = (a + b) / 2
+                (g(mm) > 0) == (ga > 0) ? ((a, ga) = (mm, g(mm))) : (b = mm)
+            end
+            return (a + b) / 2
+        end
+        throw(ArgumentError("the radius is too large for this edge (the fillet doesn't reach past its ends)"))
+    end
+    t1s, t2s, t1e, t2e = cross(C1, Gs, true), cross(C2, Gs, true), cross(C1, Ge, false), cross(C2, Ge, false)
+    for (Ci, f, a, b) in ((C1, f1, t1s, t1e), (C2, f2, t2s, t2e))
+        fd = _FaceData(s, f)
+        all(t -> _locate3(fd, _cpoint(Ci, t), 1e3 * tol) != :outside, range(a, b; length = 33)[2:end-1]) ||
+            throw(ArgumentError("the radius is too large for this edge (the fillet would run off its faces)"))
+    end
+    ρ = sum(_norm(_sub(sp.ps[k+1], sp.ps[k])) for k in 1:length(sp.ps)-1) / _period(sp)
+    tube = PipeSurface(sp, r, convex ? 1 : -1, S1, S2, σ, (sp.a + sp.b) / 2, ρ, ID, O3)
+    P1s, P2s, P1e, P2e = _cpoint(C1, t1s), _cpoint(C2, t2s), _cpoint(C1, t1e), _cpoint(C2, t2e)
+    # the tube's ends: where the end planes cut it (the curve through both contact points)
+    function endcurve(G, a, b)
+        lo = ntuple(k -> min(a[k], b[k]) - 3r, 3)
+        hi = ntuple(k -> max(a[k], b[k]) + 3r, 3)
+        cs = _tracedmeet(G.surface, tube, lo, hi, tol)
+        k = findfirst(K -> _oncurve(K.C, a, 1e-6 * scale) && _oncurve(K.C, b, 1e-6 * scale), cs)
+        k === nothing && throw(ArgumentError("can't round this edge: the fillet's end can't be found"))
+        cs[k].C
+    end
+    Ks, Ke = endcurve(Gs, P1s, P2s), endcurve(Ge, P1e, P2e)
+    # the new vertices instead of the edge's two
+    verts = V3[]
+    vmap = Dict{Int,Int}()
+    for (k, x) in enumerate(s.vertices)
+        k in (vs, ve) && continue
+        push!(verts, x)
+        vmap[k] = length(verts)
+    end
+    push!(verts, P1s, P2s, P1e, P2e)
+    i1s, i2s, i1e, i2e = length(verts) - 3, length(verts) - 2, length(verts) - 1, length(verts)
+    curves = Vector{_Curve3}(copy(s.circles))
+    push!(curves, C1); k1 = length(curves)
+    push!(curves, C2); k2 = length(curves)
+    push!(curves, Ks); ks = length(curves)
+    push!(curves, Ke); ke = length(curves)
+    # the short way round an end curve from one vertex to another
+    function arc(K, kk, a, b)
+        closed, _, _ = _crange(K)
+        θa, θb = _cangle(K, verts[a]), _cangle(K, verts[b])
+        fwd = closed ? mod(θb - θa, 2π) <= π : θb > θa
+        Coedge(a, b, fwd ? kk : -kk)
+    end
+    # each end's vertex: on f1's side the first contact curve's, on f2's the second's
+    onside(x, f) = any(l -> any(c -> c == x || c == reverse(x), l), f.loops)
+    function endv(x, v)
+        v == vs && return onside(x, f1) ? i1s : i2s
+        v == ve && return onside(x, f1) ? i1e : i2e
+        vmap[v]
+    end
+    newfaces = Face[]
+    endarcs = Dict{Int,Coedge}()
+    for f in s.faces
+        loops = Vector{Coedge}[]
+        for l in f.loops
+            out = Coedge[]
+            for x in l
+                if x == e
+                    push!(out, Coedge(i1s, i1e, k1))
+                elseif x == reverse(e)
+                    push!(out, Coedge(i2e, i2s, -k2))
+                else
+                    push!(out, Coedge(endv(x, x.a), endv(x, x.b), x.k))
+                end
+            end
+            # an end face: round the tube's end where the corner was
+            if f === Gs || f === Ge
+                n = length(out)
+                fixed = Coedge[]
+                for i in 1:n
+                    push!(fixed, out[i])
+                    a, b = out[i].b, out[mod1(i + 1, n)].a
+                    a == b && continue
+                    c = arc(f === Gs ? Ks : Ke, f === Gs ? ks : ke, a, b)
+                    push!(fixed, c)
+                    endarcs[f === Gs ? 1 : 2] = c
+                end
+                out = fixed
+            end
+            push!(loops, out)
+        end
+        push!(newfaces, Face(f.surface, loops, f.name))
+    end
+    (haskey(endarcs, 1) && haskey(endarcs, 2)) || throw(ArgumentError("can't round this edge: its ends"))
+    loop = [Coedge(i1e, i1s, -k1), reverse(endarcs[1]), Coedge(i2s, i2e, k2), reverse(endarcs[2])]
+    push!(newfaces, Face(tube, [loop], "fillet"))
+    out = Solid(verts, curves, newfaces)
+    problems = check(out)
+    isempty(problems) || throw(ArgumentError("can't round this edge: " * join(first(problems, 3), "; ")))
+    out
+end
