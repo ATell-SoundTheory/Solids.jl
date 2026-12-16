@@ -61,6 +61,7 @@ function _chainfillet(s::Solid, chain::Vector{Coedge}, r::Float64)
     F1 = [face(e) for e in chain]                     # the faces on each side, edge by edge
     F2 = [face(reverse(e)) for e in chain]
     surf(fs) = (u = unique(f -> objectid(f.surface), fs); length(u) == 1 ? u[1].surface : CompositeSurface(Surface[f.surface for f in u]))
+    any(f -> f.surface isa PipeSurface, [F1; F2]) && throw(ArgumentError("can't round a chain of edges that runs along fillets yet"))
     S1, S2 = surf(F1), surf(F2)
     # a point of the first edge, and the edge's way there
     pts = _samples(s, chain[1], 64)

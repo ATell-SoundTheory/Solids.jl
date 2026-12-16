@@ -98,7 +98,9 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   angle, and circular edges or arcs between surfaces of revolution about the circle's axis
   (planes, cylinders, cones, spheres, tori: the rims of holes and bosses, turned parts); the
   fillet is the circle tangent to both faces' meridians. Outside edges are cut back and inside edges filled, by booleans with a prism
-  along the edge or a revolved section; where fillets meet, the corner is their overlap.
+  along the edge or a revolved section; where three straight edges rounded together meet at an outside corner,
+  the corner is a ball touching all three faces; elsewhere where fillets meet, it is their
+  overlap.
   Lofts' edges are rounded by a ball rolling along both faces (rims, and edges from cap to
   cap), and bevelled by a tool lofted along them (a ring round a rim), outside or inside
   edges; so are closed edges where curved faces cross (a boss on a loft, a cross hole).

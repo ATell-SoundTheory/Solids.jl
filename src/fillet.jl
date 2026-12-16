@@ -21,8 +21,9 @@ tube is cut off by their planes). Edges of lofts' faces, and closed edges where 
 faces cross, are bevelled by a tool lofted through sections square to them (a ring round a
 closed chain), taken away at outside edges and added at inside ones (cut off by the flat
 faces an open edge ends on); their faces must meet at an angle, not almost smoothly.
-Where rounded edges meet, the corner
-is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
+Where three straight edges between planes, rounded together, meet at an outside corner,
+the corner is the ball touching all three faces; elsewhere where rounded edges meet, the
+corner is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
 chamfer(s::Solid, edge, d::Real) = _blend(s, edge, Float64(d), :chamfer)
@@ -129,6 +130,38 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
         # then the fillets end where their edges do)
         (trim && !(err isa InterruptException)) || rethrow()
         return _blend(s, names, r, kind; trim = false)
+    end
+    kind == :fillet ? _ballcorners(s, out, es, r) : out
+end
+
+# Where three straight edges rounded together meet at an outside corner of three planes, the
+# corner is the ball touching all three (its centre c at distance r from each): each fillet's
+# section square to its edge through c is a great circle of it. The corner beyond those
+# sections (K, toward the vertex) is cut away and the ball's part in K put in instead; they
+# meet in the sections, where the fillets' cut faces are the ball's sectors.
+function _ballcorners(s::Solid, out::Solid, es::Vector{Coedge}, r)
+    ons(e) = any(x -> x == e || x == reverse(e), es)
+    for v in eachindex(s.vertices)
+        at = unique(e -> minmax(e.a, e.b), [e for e in _edgelist(s) if v in (e.a, e.b)])
+        (length(at) == 3 && all(ons, at) && all(e -> e.k == 0, at)) || continue
+        fs = unique(objectid, [f for e in at for f in _edgefaces(s, e)[1:2]])
+        (length(fs) == 3 && all(f -> f.surface isa PlaneSurface, fs)) || continue
+        convex(e) = ((f1, f2, e) = _edgefaces(s, e); _wedge(f1, f2, _edgemid(s, e), _unit(_sub(s.vertices[e.b], s.vertices[e.a])))[3])
+        all(convex, at) || continue
+        p = s.vertices[v]
+        ns = [_normal_at(f.surface, p) for f in fs]
+        c = _solve3(Tuple(ns), Tuple(_dot(n, p) - r for n in ns))
+        # the sections' planes, facing the vertex (a corner too tight for the ball: left so)
+        ts = [(t = _unit(_cross(ns[i], ns[j])); _dot(t, _sub(p, c)) < 0 ? _mul(t, -1.0) : t) for (i, j) in ((1, 2), (2, 3), (1, 3))]
+        any(t -> _dot(t, _sub(p, c)) <= 1e-9 * r, ts) && continue
+        L = 2 * (_norm(_sub(p, c)) + r)
+        K = box(_sub(c, (L, L, L)), _add(c, (L, L, L)))
+        for t in ts
+            x = _unit(_cross(t, abs(t[1]) < 0.9 ? (1.0, 0.0, 0.0) : (0.0, 1.0, 0.0)))
+            K = K ∩ transform(box((-2L, -2L, 0), (2L, 2L, 2L)), _framemotor(c, x, _cross(t, x)))
+        end
+        ball = _rename(sphere(c, r) ∩ K, Dict(n => "fillet" for n in facenames(sphere(c, r))))
+        out = setdiff(out, K) ∪ ball
     end
     out
 end

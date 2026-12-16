@@ -557,6 +557,21 @@ end
     @test isvalid(f) && volume(f) ≈ 1000 - 10 * spandrel(2, π / 2)
     @test volume(chamfer(b, "+x|+y", 2)) ≈ 980
     @test_throws ArgumentError fillet(b, "+x|-x", 1)
+    # where three edges rounded together meet, the ball touching all three faces: a box's
+    # corner (the octant of the ball in the cube of side r there), and Steiner's formula for
+    # whole parallel bodies (a box, a prism over a triangle: V(Q) + A(Q) r + M(Q) r² + 4πr³/3
+    # for the body Q moved in by r, M half the edges' lengths times their exterior angles)
+    bc = fillet(b, ["+x|+y", "+y|+z", "+x|+z"], 2.0)
+    @test isvalid(bc) && volume(bc) ≈ 1000 - 3 * 8 * (4 - π) - (8 - π * 8 / 6) && count(f -> f.surface isa SphereSurface, bc.faces) == 1
+    bb = box((0, 0, 0), (10, 8, 6))
+    rb = fillet(bb, edgenames(bb), 1.0)
+    @test isvalid(rb) && volume(rb) ≈ 8 * 6 * 4 + 2 * (8 * 6 + 6 * 4 + 8 * 4) + 18π + 4π / 3 && length(rb.faces) == 26
+    tri = [segment2d((0, 0), (12, 0)), segment2d((12, 0), (6, 6√3)), segment2d((6, 6√3), (0, 0))]
+    tp = extrude(tri, 6.0)
+    rt = fillet(tp, edgenames(tp), 1.0)
+    a, h = 12 - 2√3, 4.0
+    @test isvalid(rt) && count(f -> f.surface isa SphereSurface, rt.faces) == 6 &&
+          volume(rt) ≈ √3 / 4 * a^2 * h + (√3 / 2 * a^2 + 3a * h) + (3π * a + 2π * h) / 2 + 4π / 3
     # a 60° edge of a triangular prism
     tri = prism([(0, 0), (10, 0), (5, 5sqrt(3))], 4)
     e60 = first(filter(n -> occursin("|", n) && !occursin("bottom", n) && !occursin("top", n), edgenames(tri)))
