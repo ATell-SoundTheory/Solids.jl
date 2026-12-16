@@ -566,6 +566,15 @@ end
     bb = box((0, 0, 0), (10, 8, 6))
     rb = fillet(bb, edgenames(bb), 1.0)
     @test isvalid(rb) && volume(rb) ≈ 8 * 6 * 4 + 2 * (8 * 6 + 6 * 4 + 8 * 4) + 18π + 4π / 3 && length(rb.faces) == 26
+    # the same rounded in separate steps (in any order): the fillets overlap where an edge
+    # runs into an earlier one, and the corner is the ball again
+    for steps in ([["+x|+y"], ["+y|+z", "+x|+z"]], [["+y|+z", "+x|+z"], ["+x|+y"]], [["+x|+y"], ["+y|+z"], ["+x|+z"]])
+        sc = foldl((x, es) -> fillet(x, es, 2.0), steps; init = b)
+        @test isvalid(sc) && volume(sc) ≈ volume(bc) && count(f -> f.surface isa SphereSurface, sc.faces) == 1
+    end
+    nx = filter(e -> !occursin("x", e), edgenames(bb))
+    r2 = fillet(fillet(bb, nx, 1.0), [e for e in edgenames(fillet(bb, nx, 1.0)) if occursin("x", e) && !occursin("fillet", e)], 1.0)
+    @test isvalid(r2) && volume(r2) ≈ volume(rb) && count(f -> f.surface isa SphereSurface, r2.faces) == 8
     tri = [segment2d((0, 0), (12, 0)), segment2d((12, 0), (6, 6√3)), segment2d((6, 6√3), (0, 0))]
     tp = extrude(tri, 6.0)
     rt = fillet(tp, edgenames(tp), 1.0)

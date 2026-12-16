@@ -23,8 +23,8 @@ meeting at corners, rounded together, are mitred where their tubes meet). Edges 
 faces, and closed edges where curved faces cross, are bevelled by a tool lofted through sections square to them (a ring round a
 closed chain), taken away at outside edges and added at inside ones (cut off by the flat
 faces an open edge ends on); their faces must meet at an angle, not almost smoothly.
-Where three straight edges between planes, rounded together, meet at an outside corner,
-the corner is the ball touching all three faces; elsewhere where rounded edges meet, the
+Where three straight edges between planes, rounded with one radius (together or one after
+another), meet at an outside corner, the corner is the ball touching all three faces; elsewhere where rounded edges meet, the
 corner is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
@@ -106,9 +106,21 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
         # an outside edge that runs into another face (a wall, the side of a hole) is rounded
         # up to that face, as if the fillet went on and was cut off by it: the tool reaches
         # well past the end and is trimmed by the face's surface, on the edge's side
+        # (not where it runs into an outside edge's fillet from before: the fillets overlap there,
+        # as if rounded together)
+        # (of the same radius: unequal ones keep being cut off by it)
+        earlier(f) = f.surface isa CylinderSurface && f.surface.sense > 0 && endswith(f.name, "fillet") && abs(f.surface.r - r) <= 1e-9 * (1 + r)
         ends = e.a == e.b ? Tuple{Int,Face}[] : [(v, f) for v in (e.a, e.b) if !(v in tight) for f in s.faces
-                                                  if f !== f1 && f !== f2 && any(l -> any(c -> v in (c.a, c.b), l), f.loops) && _trimmable(f.surface)]
-        tool, convex = _blendtool(s, e, r, kind; tight)
+                                                  if f !== f1 && f !== f2 && any(l -> any(c -> v in (c.a, c.b), l), f.loops) && _trimmable(f.surface) && !earlier(f)]
+        # (where it ends at such a fillet, its tool reaches on past that fillet's corner, as
+        # the edge did before it was rounded)
+        # (not where it runs on into another edge given: a tangent chain's tools meet end to end)
+        atold = Set(v for v in (e.a, e.b) if e.a != e.b && !any(x -> x != e && x != reverse(e) && v in (x.a, x.b), es) &&
+                    any(f -> earlier(f) && any(l -> any(c -> v in (c.a, c.b), l), f.loops), s.faces))
+        rold = maximum((f.surface.r for f in s.faces if earlier(f) && any(v -> any(l -> any(c -> v in (c.a, c.b), l), f.loops), atold)); init = 0.0)
+        # (there the overlap's edge runs on from it tangentially, but this tool must reach on)
+        tight_e = setdiff(tight, atold)
+        tool, convex = isempty(atold) ? _blendtool(s, e, r, kind; tight) : _blendtool(s, e, r, kind; tight = tight_e, long = atold, reach = 1.5 * (r + rold))
         if trim && convex && !isempty(ends)
             mid = _edgemid(s, e)
             L = 10 * _extent(s.vertices) + 10r
@@ -116,7 +128,7 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
             # shorter ones)
             for k in (3.0, 1.5, 0.75)
                 t = try
-                    x, _ = _blendtool(s, e, r, kind; tight, long = Set(first.(ends)), reach = k * r)
+                    x, _ = _blendtool(s, e, r, kind; tight = tight_e, long = union(Set(first.(ends)), atold), reach = max(k * r, 1.5 * (r + rold)))
                     for (v, f) in ends
                         # where nothing is beyond the face (the inside of a hole), the tool
                         # may reach a little past it, which avoids faces on top of each other
@@ -146,7 +158,7 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
         (trim && !(err isa InterruptException)) || rethrow()
         return _blend(s, names, r, kind; trim = false)
     end
-    kind == :fillet ? _ballcorners(s, out, es, r) : out
+    kind == :fillet ? _laterballs(_ballcorners(s, out, es, r), r) : out
 end
 
 # Where three straight edges rounded together meet at an outside corner of three planes, the
@@ -164,21 +176,79 @@ function _ballcorners(s::Solid, out::Solid, es::Vector{Coedge}, r)
         convex(e) = ((f1, f2, e) = _edgefaces(s, e); _wedge(f1, f2, _edgemid(s, e), _unit(_sub(s.vertices[e.b], s.vertices[e.a])))[3])
         all(convex, at) || continue
         p = s.vertices[v]
-        ns = [_normal_at(f.surface, p) for f in fs]
-        c = _solve3(Tuple(ns), Tuple(_dot(n, p) - r for n in ns))
-        # the sections' planes, facing the vertex (a corner too tight for the ball: left so)
-        ts = [(t = _unit(_cross(ns[i], ns[j])); _dot(t, _sub(p, c)) < 0 ? _mul(t, -1.0) : t) for (i, j) in ((1, 2), (2, 3), (1, 3))]
-        any(t -> _dot(t, _sub(p, c)) <= 1e-9 * r, ts) && continue
-        L = 2 * (_norm(_sub(p, c)) + r)
-        K = box(_sub(c, (L, L, L)), _add(c, (L, L, L)))
-        for t in ts
-            x = _unit(_cross(t, abs(t[1]) < 0.9 ? (1.0, 0.0, 0.0) : (0.0, 1.0, 0.0)))
-            K = K ∩ transform(box((-2L, -2L, 0), (2L, 2L, 2L)), _framemotor(c, x, _cross(t, x)))
-        end
-        ball = _rename(sphere(c, r) ∩ K, Dict(n => "fillet" for n in facenames(sphere(c, r))))
-        out = setdiff(out, K) ∪ ball
+        out = _putball(out, [_normal_at(f.surface, p) for f in fs], p, r)
     end
     out
+end
+# The ball corner at the corner p of three planes (outward normals ns): the corner beyond the
+# sections through its centre (square to the fillets' axes) cut away and its part there put in.
+# (A corner too tight for the ball: left so.)
+function _putball(out::Solid, ns, p, r)
+    c = _solve3(Tuple(ns), Tuple(_dot(n, p) - r for n in ns))
+    ts = [(t = _unit(_cross(ns[i], ns[j])); _dot(t, _sub(p, c)) < 0 ? _mul(t, -1.0) : t) for (i, j) in ((1, 2), (2, 3), (1, 3))]
+    any(t -> _dot(t, _sub(p, c)) <= 1e-9 * r, ts) && return out
+    L = 2 * (_norm(_sub(p, c)) + r)
+    K = box(_sub(c, (L, L, L)), _add(c, (L, L, L)))
+    for t in ts
+        x = _unit(_cross(t, abs(t[1]) < 0.9 ? (1.0, 0.0, 0.0) : (0.0, 1.0, 0.0)))
+        K = K ∩ transform(box((-2L, -2L, 0), (2L, 2L, 2L)), _framemotor(c, x, _cross(t, x)))
+    end
+    ball = _rename(sphere(c, r) ∩ K, Dict(n => "fillet" for n in facenames(sphere(c, r))))
+    setdiff(out, K) ∪ ball
+end
+# Corners where fillets of radius r rounded in separate steps overlap: three cylinders of
+# that radius meeting each other (in their overlaps' edges), their axes through one point
+# (the ball's centre), each touching two of three planes (the corner's faces): made balls too.
+function _laterballs(s::Solid, r)
+    scale = 1 + maximum(p -> maximum(abs, p), s.vertices; init = 0.0)
+    tol = 1e-7 * scale
+    isfillet(f) = f.surface isa CylinderSurface && abs(f.surface.r - r) <= 1e-9 * (1 + r) && endswith(f.name, "fillet")
+    cyl = [k for (k, f) in enumerate(s.faces) if isfillet(f)]
+    length(cyl) >= 3 || return s
+    owner = Dict{Tuple{Int,Int},Vector{Int}}()
+    for (k, f) in enumerate(s.faces), l in f.loops, e in l
+        push!(get!(owner, minmax(e.a, e.b), Int[]), k)
+    end
+    nb = Dict(k => Set(o for es in values(owner) if k in es for o in es if o != k) for k in eachindex(s.faces))
+    # the point nearest two axes (nothing if they're parallel)
+    function axesmeet(A, B)
+        w = _cross(A.a, B.a)
+        _norm(w) < 1e-9 && return nothing
+        d = _sub(B.c, A.c)
+        t = _dot(_cross(d, B.a), w) / _dot(w, w)
+        u = _dot(_cross(d, A.a), w) / _dot(w, w)
+        x, y = _add(A.c, _mul(A.a, t)), _add(B.c, _mul(B.a, u))
+        _norm(_sub(x, y)) <= tol ? _mul(_add(x, y), 0.5) : nothing
+    end
+    ondist(A, x) = (w = _sub(x, A.c); _norm(_sub(w, _mul(A.a, _dot(w, A.a)))))
+    done = V3[c.c for c in (f.surface for f in s.faces) if c isa SphereSurface]
+    jobs = []
+    for i in eachindex(cyl), j in i+1:length(cyl), k in j+1:length(cyl)
+        a, b, c = cyl[i], cyl[j], cyl[k]
+        (b in nb[a] && c in nb[a] && c in nb[b]) || continue
+        A, B, C = s.faces[a].surface, s.faces[b].surface, s.faces[c].surface
+        x = axesmeet(A, B)
+        x === nothing && continue
+        abs(ondist(C, x)) <= tol || continue
+        any(y -> _norm(_sub(y, x)) <= tol, done) && continue
+        # the planes: flat neighbours of the three, touching them (at distance r from x)
+        pls = PlaneSurface[]
+        for q in (a, b, c), o in nb[q]
+            S = s.faces[o].surface
+            S isa PlaneSurface && abs(abs(_sdist(S, x)) - r) <= tol || continue
+            any(P -> _coincident(P, S, tol) !== nothing, pls) || push!(pls, S)
+        end
+        length(pls) == 3 || continue
+        ns = [_normal_at(P, x) for P in pls]
+        all(P -> _sdist(P, x) < 0, pls) || continue          # (an outside corner)
+        p = _solve3(Tuple(ns), Tuple(_dot(n, x) + r for n in ns))
+        push!(jobs, (ns, p))
+        push!(done, x)
+    end
+    for (ns, p) in jobs
+        s = _putball(s, ns, p, r)
+    end
+    s
 end
 
 # the faces at a coedge: the one whose loop has it, and the other one
