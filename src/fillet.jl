@@ -193,7 +193,7 @@ end
 function _blendtool(s::Solid, e::Coedge, r::Float64, kind::Symbol; tight = Set{Int}(), long = Set{Int}(), reach = 3r)
     f1, f2, e = _edgefaces(s, e)
     (f1.surface isa NurbsSurface || f2.surface isa NurbsSurface) &&
-        throw(ArgumentError("edges of lofted faces can't be rounded or bevelled yet"))
+        throw(ArgumentError("of the edges of lofted faces, only closed ones where they cross other faces can be rounded yet"))
     if e.k == 0
         f1.surface isa PlaneSurface && f2.surface isa PlaneSurface ||
             throw(ArgumentError("only straight edges between two flat faces can be rounded"))

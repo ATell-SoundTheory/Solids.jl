@@ -344,7 +344,7 @@ function _crossfillet(s::Solid, e::Coedge, r::Float64)
     σ = convex ? 1 : -1
     # the spine, running the curve's way
     D = try
-        _offsetcurve(C, [_offset(S1, σ * r), _offset(S2, σ * r)], scale)
+        _offsetcurve(C, [_filletoffset(S1, σ * r), _filletoffset(S2, σ * r)], scale)
     catch err
         err isa ArgumentError || rethrow()
         throw(ArgumentError("the radius is too large for this edge"))
@@ -354,8 +354,8 @@ function _crossfillet(s::Solid, e::Coedge, r::Float64)
     sp.closed || throw(ArgumentError("only closed edges where curved faces cross can be rounded"))
     ID = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
     O3 = (0.0, 0.0, 0.0)
-    C1 = Contact3(sp, S1, _offset(S2, σ * r), σ * r, 1, ID, O3)
-    C2 = Contact3(sp, S2, _offset(S1, σ * r), σ * r, 1, ID, O3)
+    C1 = Contact3(sp, S1, _filletoffset(S2, σ * r), σ * r, 1, ID, O3)
+    C2 = Contact3(sp, S2, _filletoffset(S1, σ * r), σ * r, 1, ID, O3)
     # the contact curves must lie inside their faces
     for (Ci, fi) in ((C1, f1), (C2, f2))
         fd = _FaceData(s, fi)

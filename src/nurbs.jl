@@ -170,6 +170,24 @@ function _nurbspoints(S::NurbsSurface, lo::V3, hi::V3)
     [q for (_, _, q) in S.grid if all(j -> lo[j] - m <= q[j] <= hi[j] + m, 1:3)]
 end
 
+# A patch moved by d against its outward normal (into the solid), implicitly: the signed
+# distance and the normal through the nearest point of the patch. Enough for a fillet's spine
+# (where two faces' offsets meet) and its contact curves, not a face's surface.
+struct NurbsOffset <: Surface
+    S::NurbsSurface
+    d::Float64
+end
+_sdist(O::NurbsOffset, p::V3) = _sdist(O.S, p) + O.d
+_normal_at(O::NurbsOffset, p::V3) = _normal_at(O.S, p)
+_nnear(O::NurbsOffset, p::V3) = _nnear(O.S, p)
+function _nurbspoints(O::NurbsOffset, lo::V3, hi::V3)
+    a = abs(O.d)
+    [_sub(q, _mul(_normal_at(O.S, q), O.d)) for q in _nurbspoints(O.S, _sub(lo, (a, a, a)), _add(hi, (a, a, a)))]
+end
+# offsets as fillets need them: exact where the kernel has them, implicit for patches
+_filletoffset(S::Surface, d) = _offset(S, d)
+_filletoffset(S::NurbsSurface, d) = NurbsOffset(S, d)
+
 # where the ray p + s d meets the patch: sign changes of the distance, sampled finely within
 # the patch's box, kept where the point is on the patch
 function _rayhits(S::NurbsSurface, p::V3, d::V3)

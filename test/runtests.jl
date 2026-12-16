@@ -804,6 +804,13 @@ end
     # through 2, 3, 1 (2 + 5v − 6v², z = 10v), passing through the middle circle
     vase = loft([([circle2d((0, 0), 2)], nothing), ([circle2d((0, 0), 3)], up(5)), ([circle2d((0, 0), 1)], up(10))])
     @test isvalid(vase) && volume(vase) ≈ 10π * (4 + 10 + 1 / 3 - 15 + 36 / 5)
+    # a boss on a loft's side: the closed edge where they cross is rounded (the spine where
+    # the cylinder's offset meets the patch's, implicitly)
+    pot = union(vase, cylinder(0.6, 5.0; at = up(5) * Solids._framemotor((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 0.0, -1.0))))
+    rounded = fillet(pot, "side|side:1", 0.2)
+    @test isvalid(rounded) && count(f -> f.name == "fillet", rounded.faces) == 2 && volume(rounded) > volume(pot)
+    @test volume(fillet(pot, "side|side:1", 0.3)) > volume(rounded)
+    @test occursin("RATIONAL_B_SPLINE_SURFACE", sprint(io -> write_step(io, ["r" => rounded])))
     S = first(f.surface for f in vase.faces if f.surface isa NurbsSurface)
     @test maximum(abs(Solids._sdist(S, (3cos(t), 3sin(t), 5.0))) for t in range(0.1, π - 0.1; length = 9)) < 1e-12
     # four mixed sections: the edges along the loft are curves (shared by the patches)
