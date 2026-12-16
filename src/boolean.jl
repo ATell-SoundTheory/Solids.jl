@@ -469,9 +469,15 @@ end
 # the edges of a face along a traced curve, if the curve lies on the face's boundary
 function _alongedges(s::Solid, f::Face, fd::_FaceData, K, tol)
     lo, hi = _periodic(K) ? (0.0, 2π) : minmax(K.C.dir * K.C.ref.lo, K.C.dir * K.C.ref.hi)
-    locs = [_locate3(fd, _eval(K, lo + (hi - lo) * w), tol) for w in range(0.02, 0.98; length = 17)]
-    on = count(==(:on), locs)
-    (on >= 3 && on == count(!=(:outside), locs)) || return Coedge[]
+    # (on the boundary: no sample inside the face, three or more on it; most curves cross
+    # faces, which the first sample inside shows)
+    on = 0
+    for w in (0.5, 0.25, 0.75, 0.02, 0.98, 0.125, 0.375, 0.625, 0.875)
+        l = _locate3(fd, _eval(K, lo + (hi - lo) * w), tol)
+        l == :inside && return Coedge[]
+        on += l == :on
+    end
+    on >= 3 || return Coedge[]
     m = 1e3 * tol
     filter([e for l in f.loops for e in l]) do e
         C, s1, s2 = _curve(s, e)

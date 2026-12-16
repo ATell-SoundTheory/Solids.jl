@@ -47,6 +47,31 @@ function _nbasisd(U::Vector{Float64}, p::Int, i::Int, u)
     N, D
 end
 
+# the same for degrees up to 3 without allocating: 4-tuples (zeros beyond p), worked out in
+# scratch arrays of the thread's
+const _NBUF = [(zeros(4, 4), zeros(4), zeros(4)) for _ in 1:Threads.maxthreadid()]
+function _nbasisd4(U::Vector{Float64}, p::Int, i::Int, u)
+    p <= 3 || (ND = _nbasisd(U, p, i, u); return ntuple(k -> ND[1][k], 4), ntuple(k -> ND[2][k], 4))
+    ndu, left, right = _NBUF[Threads.threadid()]
+    ndu[1, 1] = 1.0
+    for j in 1:p
+        left[j+1] = u - U[i+1-j]
+        right[j+1] = U[i+j] - u
+        saved = 0.0
+        for r in 0:j-1
+            ndu[j+1, r+1] = right[r+2] + left[j-r+1]
+            t = ndu[r+1, j] / ndu[j+1, r+1]
+            ndu[r+1, j+1] = saved + right[r+2] * t
+            saved = left[j-r+1] * t
+        end
+        ndu[j+1, j+1] = saved
+    end
+    N = (ndu[1, p+1], p >= 1 ? ndu[2, p+1] : 0.0, p >= 2 ? ndu[3, p+1] : 0.0, p >= 3 ? ndu[4, p+1] : 0.0)
+    p == 0 && return N, (0.0, 0.0, 0.0, 0.0)
+    dr(r) = r > p ? 0.0 : p * ((r >= 1 ? ndu[r, p] / ndu[p+1, r] : 0.0) - (r <= p - 1 ? ndu[r+1, p] / ndu[p+1, r+1] : 0.0))
+    N, (dr(0), dr(1), dr(2), dr(3))
+end
+
 # --- the surface -------------------------------------------------------------------------------------
 
 """
@@ -96,8 +121,8 @@ end
 # the point and its first derivatives at (u, v)
 function _nders(S::NurbsSurface, u, v)
     iu, iv = _nspan(S.U, S.pu, u), _nspan(S.V, S.pv, v)
-    Nu, Du = _nbasisd(S.U, S.pu, iu, u)
-    Nv, Dv = _nbasisd(S.V, S.pv, iv, v)
+    Nu, Du = _nbasisd4(S.U, S.pu, iu, u)
+    Nv, Dv = _nbasisd4(S.V, S.pv, iv, v)
     A = Au = Av = (0.0, 0.0, 0.0)
     w = wu = wv = 0.0
     for a in 0:S.pu, b in 0:S.pv
@@ -399,7 +424,7 @@ _crange(C::Nurbs3) = (false, minmax(0.5C.dir, 5.5C.dir)...)
 _nknot(C::Nurbs3, s) = (C.dir * s - 0.5) / 5
 function _nc(C::Nurbs3, t)
     i = _nspan(C.U, C.p, t)
-    N, D = _nbasisd(C.U, C.p, i, t)
+    N, D = _nbasisd4(C.U, C.p, i, t)
     A = Ad = (0.0, 0.0, 0.0)
     w = wd = 0.0
     for a in 0:C.p

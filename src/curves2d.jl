@@ -533,8 +533,11 @@ end
 
 # a point just to the left of a loop (inside a counterclockwise loop, outside a clockwise
 # one), off its boundary so that point location is unambiguous
+# (lengths roughly, through a few points of curved pieces, which suffice to pick the longest:
+# integrating traced pieces' speeds is costly)
+_roughlength(p::Piece) = _isgen(p) ? sum(k -> _norm(_sub(_at(p, k / 8), _at(p, (k - 1) / 8))), 1:8) : _length(p)
 function _leftof(loop::Vector{Piece}, tol)
-    p = argmax(_length, loop)
+    p = argmax(_roughlength, loop)
     t = _tangent(p, 0.5)
     _add(_mid(p), _mul((-t[2], t[1]), 100tol))
 end
