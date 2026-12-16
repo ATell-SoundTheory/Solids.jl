@@ -759,6 +759,12 @@ end
         @test isvalid(X) && isapprox(volume(X), sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6; rtol = 1e-5)
     end
     @test_throws "two profiles or more" loft([(sq(2), nothing)])
+    # a circle first starts toward the other profile's first corner: the same solid either way
+    rect = [segment2d((-25, -12), (25, -12)), segment2d((25, -12), (25, 12)), segment2d((25, 12), (-25, 12)), segment2d((-25, 12), (-25, -12))]
+    rr = loft([([circle2d((0, 0), 20)], nothing), (rect, up(40))])
+    tr = loft([(rect, nothing), ([circle2d((0, 0), 20)], up(40))])
+    @test sort([round.((v[1], v[2]); digits = 9) for v in rr.vertices]) == sort([round.((v[1], v[2]); digits = 9) for v in tr.vertices])
+    @test isapprox(volume(rr), volume(tr); rtol = 1e-5)
     # smooth through three circles: a surface of revolution whose radius is the quadratic
     # through 2, 3, 1 (2 + 5v − 6v², z = 10v), passing through the middle circle
     vase = loft([([circle2d((0, 0), 2)], nothing), ([circle2d((0, 0), 3)], up(5)), ([circle2d((0, 0), 1)], up(10))])

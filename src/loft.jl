@@ -122,36 +122,46 @@ function _interpknots(vs, q)
     V, inv(A)
 end
 
-# Profiles made to correspond piece to piece: the second turning as the first does and
+# Profiles made to correspond piece to piece: each turning as the one before it does and
 # starting at the corner where points at the same fractions of their lengths are nearest
-# (a whole circle starting toward the other's first corner), then both split at each
-# other's corners (by fractions of length), so that they have the same pieces.
+# (a whole circle starting toward the other's first corner, whichever comes first), then all
+# split at each other's corners (by fractions of length), so that they have the same pieces.
 function _matchprofiles(profs)
     profs = copy(profs)
+    # whole circles before the first profile with corners start toward its first corner
+    j = findfirst(!_whole, profs)
+    if j !== nothing
+        d = _sub(_lw(profs[j], profs[j][1][1].a), _lcen(profs[j]))
+        for k in 1:j-1
+            profs[k] = _aim(profs[k], d)
+        end
+    end
     for k in 2:length(profs)
         profs[k] = _matchto(profs[k-1], profs[k])
     end
     all = sort!(unique!(round.(reduce(vcat, (_fractions(pr[1]) for pr in profs)); digits = 12)))
     [(_splitat(pr[1], all), pr[2]) for pr in profs]
 end
+_lw(pr, q) = _move(pr[2], (q[1], q[2], 0.0))
+_lcen(pr) = _mul(reduce(_add, (_lw(pr, _at(p, t)) for p in pr[1] for t in (0.0, 0.5))), 1 / (2length(pr[1])))
+_whole(pr) = length(pr[1]) == 1 && _isarc(pr[1][1]) && abs(pr[1][1].φ) >= 2π - 1e-9
+# a whole circle starting in the direction d (in space) from its centre
+function _aim(pr, d::V3)
+    p = pr[1][1]
+    M = pr[2]
+    x, y = _dot(d, _dir(M, (1.0, 0.0, 0.0))), _dot(d, _dir(M, (0.0, 1.0, 0.0)))
+    hypot(x, y) < 1e-12 && return pr
+    ([_arcpiece(p.c, p.r, atan(y, x), p.φ)], M)
+end
 # p2 matched to p1: turning the same way, starting where it fits best
 function _matchto(p1, p2)
     W(M, q) = _move(M, (q[1], q[2], 0.0))
-    cen(pr) = _mul(reduce(_add, (W(pr[2], _at(p, t)) for p in pr[1] for t in (0.0, 0.5))), 1 / (2length(pr[1])))
-    D = _sub(cen(p2), cen(p1))
+    D = _sub(_lcen(p2), _lcen(p1))
     turning(pr) = sign(_dot(_dir(pr[2], (0.0, 0.0, 1.0)), D)) * sign(_area2(pr[1]))
     rev(pcs) = [Piece(p.b, p.a, p.c, p.r, -p.φ) for p in reverse(pcs)]
     turning(p2) == turning(p1) || (p2 = (rev(p2[1]), p2[2]))
-    whole(pr) = length(pr[1]) == 1 && _isarc(pr[1][1]) && abs(pr[1][1].φ) >= 2π - 1e-9
     # a whole circle starts the way the other profile's start lies from its centre
-    function aim(pr, d::V3)
-        p = pr[1][1]
-        M = pr[2]
-        x, y = _dot(d, _dir(M, (1.0, 0.0, 0.0))), _dot(d, _dir(M, (0.0, 1.0, 0.0)))
-        hypot(x, y) < 1e-12 && return pr
-        ([_arcpiece(p.c, p.r, atan(y, x), p.φ)], M)
-    end
-    whole(p2) && return aim(p2, _sub(W(p1[2], p1[1][1].a), cen(p1)))
+    _whole(p2) && return _aim(p2, _sub(W(p1[2], p1[1][1].a), _lcen(p1)))
     # (the start of p2 whose points at the same fractions of length are nearest)
     pts(pr, k) = (pcs = circshift(pr[1], -k); [W(pr[2], q) for q in _fracpoints(pcs, 48)])
     q1 = pts(p1, 0)
