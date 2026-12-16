@@ -186,17 +186,21 @@ function _ontoboth(S1, S2, x, tol)
     nothing
 end
 
+# whether a point is on a patch's part of its surface (patches are evaluated a little beyond
+# their edges, where they may fold)
+_inpatch(S::Surface, x::V3) = true
+
 # Components of S1 ∩ S2 in the box: polylines, closed or ending at the box.
 function _tracecurves(S1, S2, lo::V3, hi::V3, tol)
     diag = _norm(_sub(hi, lo))
     inbox(x, m = 0.0) = all(k -> lo[k] - m <= x[k] <= hi[k] + m, 1:3)
     seeds = V3[]
     # (a patch is evaluated a little beyond its edges, where it may fold: the curves end there)
-    inpatch(x) = all(S -> !(S isa Union{NurbsSurface,NurbsOffset}) || all(t -> -0.1 <= t <= 1.1, _nnear(S, x)[1:2]), (S1, S2))
+    inpatch(x) = _inpatch(S1, x) && _inpatch(S2, x)
     n = 14
     # (on a fillet's tube the meet is near points of the tube: those, not a grid of the box)
     P = S1 isa PipeSurface ? S1 : S2 isa PipeSurface ? S2 : nothing
-    Nb = S1 isa Union{NurbsSurface,NurbsOffset} ? S1 : S2 isa Union{NurbsSurface,NurbsOffset} ? S2 : nothing
+    Nb = S1 isa Union{NurbsSurface,NurbsOffset,CompositeSurface} ? S1 : S2 isa Union{NurbsSurface,NurbsOffset,CompositeSurface} ? S2 : nothing
     starts = Nb !== nothing ? _nurbspoints(Nb, lo, hi) : P === nothing ? [_add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3]))) for k in 0:n, j in 0:n, i in 0:n] :
              _tubepoints(P, lo, hi)     # (the grid in the order it always had: i slowest)
     for x in starts

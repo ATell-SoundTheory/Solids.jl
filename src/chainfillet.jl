@@ -1,0 +1,217 @@
+# Fillets along closed chains of edges between faces that may be split into several smooth
+# pieces (a loft's rim: its cap against the side patches), rounded by a ball rolling along
+# both sides: a tube about the curve its centre runs on, as for single closed edges where
+# curved faces cross (see `_crossfillet`), the pieces on each side taken together.
+
+# Surfaces meeting smoothly taken as one: the nearest part answers.
+struct CompositeSurface <: Surface
+    parts::Vector{Surface}
+end
+_partdist(S::NurbsSurface, p::V3) = ((u, v) = _nnear(S, p); _norm(_sub(p, _npoint(S, u, v))) + max(0.0, -u, u - 1, -v, v - 1) * (S.su + S.sv))
+_partdist(O::NurbsOffset, p::V3) = _partdist(O.S, p)
+_partdist(S::Surface, p::V3) = abs(_sdist(S, p))
+function _cpart(c::CompositeSurface, p::V3)
+    best, bd = 1, Inf
+    for (k, S) in enumerate(c.parts)
+        d = _partdist(S, p)
+        d < bd && ((best, bd) = (k, d))
+    end
+    c.parts[best]
+end
+_sdist(c::CompositeSurface, p::V3) = _sdist(_cpart(c, p), p)
+_normal_at(c::CompositeSurface, p::V3) = _normal_at(_cpart(c, p), p)
+_nurbspoints(c::CompositeSurface, lo::V3, hi::V3) = reduce(vcat, [_nurbspoints(S, lo, hi) for S in c.parts]; init = V3[])
+_filletoffset(c::CompositeSurface, d) = CompositeSurface(Surface[_filletoffset(S, d) for S in c.parts])
+_inpatch(c::CompositeSurface, x::V3) = any(S -> _inpatch(S, x), c.parts)
+
+# the closed chain of edges through e that runs on smoothly in a loop of one of its faces
+# (coedges as that loop has them), and the face, or nothing
+function _smoothchain(s::Solid, e::Coedge)
+    for f in s.faces, l in f.loops
+        i = findfirst(x -> x == e || x == reverse(e), l)
+        i === nothing && continue
+        n = length(l)
+        chain = [l[i]]
+        k = i
+        while true
+            nxt = l[mod1(k + 1, n)]
+            mod1(k + 1, n) == i && return chain, f
+            _tangentat(s, l[k], l[k].b, nxt) || break
+            push!(chain, nxt)
+            k += 1
+        end
+    end
+    nothing
+end
+
+# Round a closed smooth chain of edges (coedges as a loop of face f has them).
+function _chainfillet(s::Solid, chain::Vector{Coedge}, r::Float64)
+    scale = 1.0 + maximum(p -> maximum(abs, p), s.vertices; init = 0.0)
+    tol = 1e-9 * scale
+    face(e) = first(f for f in s.faces for l in f.loops if e in l)
+    F1 = [face(e) for e in chain]                     # the faces on each side, edge by edge
+    F2 = [face(reverse(e)) for e in chain]
+    surf(fs) = (u = unique(f -> objectid(f.surface), fs); length(u) == 1 ? u[1].surface : CompositeSurface(Surface[f.surface for f in u]))
+    S1, S2 = surf(F1), surf(F2)
+    # a point of the first edge, and the edge's way there
+    pts = _samples(s, chain[1], 64)
+    p = length(pts) > 2 ? pts[cld(length(pts), 2)] : _mul(_add(s.vertices[chain[1].a], s.vertices[chain[1].b]), 0.5)
+    tdir = chain[1].k == 0 ? _unit(_sub(s.vertices[chain[1].b], s.vertices[chain[1].a])) :
+           (C = _oriented(s, chain[1]); _unit(_ctan(C, _cangle(C, p))))
+    _, _, convex = _wedge(F1[1], F2[1], p, tdir)
+    σ = convex ? 1 : -1
+    O1, O2 = _filletoffset(S1, σ * r), _filletoffset(S2, σ * r)
+    # the spine: where the offsets meet, the component through the point moved onto both
+    q = try
+        _meet([O1, O2], p, scale)
+    catch
+        throw(ArgumentError("the radius is too large for this edge"))
+    end
+    box = [x for e in chain for x in _samples(s, e, 64)]
+    m = 2r + 1e-6 * scale
+    lo = ntuple(k -> minimum(x -> x[k], box) - m, 3)
+    hi = ntuple(k -> maximum(x -> x[k], box) + m, 3)
+    cands = _tracedmeet(O1, O2, lo, hi, tol)
+    k = findfirst(K -> K.C.ref.closed && _oncurve(K.C, q, 1e-6 * scale), cands)
+    k === nothing && throw(ArgumentError("the radius is too large for this edge (no closed path for the ball)"))
+    D = _alongas(cands[k].C, cands[k].C, q, tdir)
+    sp = _Spine(D)
+    T = _period(sp)
+    ID = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+    O3 = (0.0, 0.0, 0.0)
+    C1 = Contact3(sp, S1, O2, σ * r, 1, ID, O3)
+    C2 = Contact3(sp, S2, O1, σ * r, 1, ID, O3)
+    for (Ci, fs) in ((C1, F1), (C2, F2))
+        fds = [_FaceData(s, f) for f in unique(fs)]
+        all(t -> any(fd -> _locate3(fd, _cpoint(Ci, t), 1e3 * tol) != :outside, fds), range(sp.a, sp.b; length = 65)[1:end-1]) ||
+            throw(ArgumentError("the radius is too large for this edge (the fillet would run off its faces)"))
+    end
+    # the chain's vertices go; the other edges there (between pieces of one side) end where
+    # the contact curve of that side crosses them
+    cv = Set(e.a for e in chain)
+    onchain(x) = any(e -> x == e || x == reverse(e), chain)
+    sideof(f) = any(g -> g === f, F1) ? 1 : any(g -> g === f, F2) ? 2 : 0
+    tv = Dict{Tuple{Int,Int},Float64}()               # (side, vertex) => the contact parameter there
+    for f in s.faces, l in f.loops, x in l
+        onchain(x) && continue
+        for v in (x.a, x.b)
+            v in cv || continue
+            j = sideof(f)
+            j == 0 && throw(ArgumentError("can't round this edge: other edges end on it"))
+            haskey(tv, (j, v)) && continue
+            tv[(j, v)] = _crossparam(j == 1 ? C1 : C2, s, x, sp)
+        end
+    end
+    norm_t(t) = sp.a + mod(t - sp.a, T)
+    near(x, y) = abs(mod(x - y + T / 2, T) - T / 2) < 1e-9T
+    splits = Float64[]
+    foreach(t -> any(y -> near(t, y), splits) || push!(splits, t), norm_t.(collect(values(tv))))
+    isempty(splits) && push!(splits, norm_t(_spnear(sp, s.vertices[chain[1].a])))
+    length(splits) == 1 && push!(splits, norm_t(splits[1] + T / 2))
+    sort!(splits)
+    verts = V3[]
+    vmap = Dict{Int,Int}()
+    for (k, x) in enumerate(s.vertices)
+        k in cv && continue
+        push!(verts, x)
+        vmap[k] = length(verts)
+    end
+    id1 = Dict(t => (push!(verts, _cpoint(C1, t)); length(verts)) for t in splits)
+    id2 = Dict(t => (push!(verts, _cpoint(C2, t)); length(verts)) for t in splits)
+    curves = Vector{_Curve3}(copy(s.circles))
+    push!(curves, C1); k1 = length(curves)
+    push!(curves, C2); k2 = length(curves)
+    arcs = Dict(t => begin
+        c = _spt(sp, t)
+        d1, d2 = _mul(_normal_at(S1, c), σ), _mul(_normal_at(S2, c), σ)
+        push!(curves, Circle3(c, _unit(_cross(d1, d2)), r))
+        length(curves)
+    end for t in splits)
+    look(ids, t) = ids[argmin(x -> abs(mod(x - t + T / 2, T) - T / 2), collect(keys(ids)))]
+    function run(ids, kc, p, q, dir)
+        p, q = norm_t(p), norm_t(q)
+        span = dir > 0 ? mod(q - p, T) : mod(p - q, T)
+        span < 1e-12T && (span = T)
+        d(t) = dir > 0 ? mod(t - p, T) : mod(p - t, T)
+        seq = [p; sort!([t for t in splits if 1e-12T < d(t) < span - 1e-12T]; by = d); q]
+        [Coedge(look(ids, seq[i]), look(ids, seq[i+1]), dir * kc) for i in 1:length(seq)-1]
+    end
+    newfaces = Face[]
+    for f in s.faces
+        j = sideof(f)
+        loops = Vector{Coedge}[]
+        for l in f.loops
+            ischain(x) = j == 1 ? x in chain : j == 2 ? reverse(x) in chain : false
+            if !any(ischain, l)
+                push!(loops, [Coedge(j != 0 && x.a in cv ? look(j == 1 ? id1 : id2, tv[(j, x.a)]) : vmap[x.a],
+                                     j != 0 && x.b in cv ? look(j == 1 ? id1 : id2, tv[(j, x.b)]) : vmap[x.b], x.k) for x in l])
+                continue
+            end
+            ids, kc, dir = j == 1 ? (id1, k1, 1) : (id2, k2, -1)
+            if all(ischain, l)                        # the whole loop: the contact curve all round
+                push!(loops, run(ids, kc, splits[1], splits[1], dir))
+                continue
+            end
+            i0 = findfirst(!ischain, l)
+            l = circshift(l, 1 - i0)
+            out = Coedge[]
+            i = 1
+            while i <= length(l)
+                x = l[i]
+                if !ischain(x)
+                    a = x.a in cv ? look(ids, tv[(j, x.a)]) : vmap[x.a]
+                    b = x.b in cv ? look(ids, tv[(j, x.b)]) : vmap[x.b]
+                    push!(out, Coedge(a, b, x.k))
+                    i += 1
+                    continue
+                end
+                i2 = i
+                while i2 < length(l) && ischain(l[i2+1])
+                    i2 += 1
+                end
+                append!(out, run(ids, kc, tv[(j, l[i].a)], tv[(j, l[i2].b)], dir))
+                i = i2 + 1
+            end
+            push!(loops, out)
+        end
+        push!(newfaces, Face(f.surface, loops, f.name))
+    end
+    # the tube's faces, between cross sections at the splits
+    ρ = sum(_norm(_sub(sp.ps[mod1(k + 1, length(sp.ps))], sp.ps[k])) for k in eachindex(sp.ps)) / T
+    for i in eachindex(splits)
+        p, q = splits[i], i < length(splits) ? splits[i+1] : splits[1] + T
+        loop = [run(id1, k1, q, p, -1); Coedge(look(id1, p), look(id2, p), look(arcs, p)); run(id2, k2, p, q, 1); Coedge(look(id2, q), look(id1, q), -look(arcs, q))]
+        S = PipeSurface(sp, r, convex ? 1 : -1, S1, S2, σ, norm_t((p + q) / 2), ρ, ID, O3)
+        push!(newfaces, Face(S, [loop], "fillet"))
+    end
+    out = Solid(verts, curves, newfaces)
+    problems = check(out)
+    isempty(problems) || throw(ArgumentError("can't round this edge: " * join(first(problems, 3), "; ")))
+    out
+end
+
+# the parameter of contact curve Ci where it crosses edge x of s (nearest approach)
+function _crossparam(Ci::Contact3, s::Solid, x::Coedge, sp::_Spine)
+    a, b = s.vertices[x.a], s.vertices[x.b]
+    dist(t) = begin
+        y = _cpoint(Ci, t)
+        if x.k == 0
+            d = _sub(b, a)
+            w = clamp(_dot(_sub(y, a), d) / _dot(d, d), 0.0, 1.0)
+            _norm(_sub(y, _add(a, _mul(d, w))))
+        else
+            C = _circle(s, x)
+            _norm(_sub(y, _cpoint(C, _cangle(C, y))))
+        end
+    end
+    ts = range(sp.a, sp.b; length = 513)
+    k = argmin(i -> dist(ts[i]), eachindex(ts))
+    lo, hi = ts[max(k - 1, 1)], ts[min(k + 1, length(ts))]
+    for _ in 1:80                                       # golden section
+        m1, m2 = lo + 0.382 * (hi - lo), lo + 0.618 * (hi - lo)
+        dist(m1) < dist(m2) ? (hi = m2) : (lo = m1)
+    end
+    t = (lo + hi) / 2
+    dist(t) <= 1e-6 * (1 + _norm(a)) || throw(ArgumentError("can't round this edge: the fillet doesn't cross an edge ending on it"))
+    t
+end

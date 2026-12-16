@@ -187,6 +187,7 @@ end
 # offsets as fillets need them: exact where the kernel has them, implicit for patches
 _filletoffset(S::Surface, d) = _offset(S, d)
 _filletoffset(S::NurbsSurface, d) = NurbsOffset(S, d)
+_inpatch(S::Union{NurbsSurface,NurbsOffset}, x::V3) = all(t -> -0.1 <= t <= 1.1, _nnear(S, x)[1:2])
 
 # where the ray p + s d meets the patch: sign changes of the distance, sampled finely within
 # the patch's box, kept where the point is on the patch

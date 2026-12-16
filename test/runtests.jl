@@ -811,6 +811,14 @@ end
     @test isvalid(rounded) && count(f -> f.name == "fillet", rounded.faces) == 2 && volume(rounded) > volume(pot)
     @test volume(fillet(pot, "side|side:1", 0.3)) > volume(rounded)
     @test occursin("RATIONAL_B_SPLINE_SURFACE", sprint(io -> write_step(io, ["r" => rounded])))
+    # a loft's rim: the smooth closed chain of edges between the cap and the side patches
+    # rounded at once (naming its other edges too is the same)
+    top = fillet(vase, "end|side:1", 0.2)
+    @test isvalid(top) && count(f -> f.name == "fillet", top.faces) == 2 && volume(top) < volume(vase)
+    @test volume(fillet(vase, ["end|side:1", "end|side:2"], 0.2)) ≈ volume(top)
+    both = fillet(top, "side:1|start", 0.3)
+    @test isvalid(both) && count(f -> f.name == "fillet", both.faces) == 4 && volume(both) < volume(top)
+    @test_throws "not bevelled" chamfer(vase, "end|side:1", 0.2)
     S = first(f.surface for f in vase.faces if f.surface isa NurbsSurface)
     @test maximum(abs(Solids._sdist(S, (3cos(t), 3sin(t), 5.0))) for t in range(0.1, π - 0.1; length = 9)) < 1e-12
     # four mixed sections: the edges along the loft are curves (shared by the patches)

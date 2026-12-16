@@ -14,7 +14,9 @@ between two planar faces, and circular edges (or arcs) between surfaces of revol
 the circle's axis: planes square to it, cylinders, cones, spheres and tori (the rims of
 holes and bosses, and the edges of turned parts). Closed edges where curved faces cross (a
 branch pipe on a pipe, a cross hole) are rounded by a ball rolling along both faces: a tube
-about the curve its centre runs on (see `PipeSurface`). Where rounded edges meet, the corner
+about the curve its centre runs on (see `PipeSurface`), and so are the edges of lofts' faces
+along the smooth closed chain an edge is in (a loft's rim, the edge where a boss meets its
+side). Where rounded edges meet, the corner
 is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
@@ -25,9 +27,20 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
     names = names isa AbstractString ? [names] : collect(names)
     # edges where curved faces cross: rounded in place, one after another
     rest = String[]
+    original = Set(edgenames(s))
     for n in names
         found = edges(s, n)
+        isempty(found) && n in original && continue      # (rounded with a chain before)
         isempty(found) && throw(ArgumentError("there is no edge named $n"))
+        # an edge of a loft's patch (a rim, say): rounded along the smooth closed chain it
+        # is in (names of the chain's other edges given too are then gone)
+        if !any(e -> _crossedge(s, e), found) && any(e -> any(f -> f.surface isa NurbsSurface, _edgefaces(s, e)[1:2]), found)
+            kind == :fillet || throw(ArgumentError("edges of lofted faces can be rounded, not bevelled"))
+            ch = _smoothchain(s, found[1])
+            ch === nothing && throw(ArgumentError("edges of lofted faces can be rounded only along closed smooth chains yet (no sharp corners)"))
+            s = _chainfillet(s, ch[1], r)
+            continue
+        end
         any(e -> _crossedge(s, e), found) || (push!(rest, n); continue)
         kind == :fillet || throw(ArgumentError("edges where curved faces cross can be rounded, not bevelled"))
         while (k = findfirst(e -> _crossedge(s, e), edges(s, n))) !== nothing
