@@ -888,6 +888,26 @@ end
     soap = loft([(rounded, nothing), ([circle2d((0, 0), 2)], up(4))])
     cs = chamfer(soap, "side:1|start", 0.3)
     @test isvalid(cs) && 0 < volume(soap) - volume(cs) < 0.3^2 / 2 * (12 + 2π)
+    # pieces of different kinds or angles meeting smoothly: the sides cubics by arc length,
+    # meeting tangentially at the seams (a ball rolls round the rims); circles alone stay
+    # exact quadratics
+    sf = [f.surface for f in soap.faces if f.surface isa NurbsSurface]
+    crease = maximum(begin
+        x = Solids._npoint(A, 1.0, v)
+        Solids._norm(Solids._sub(Solids._normal_at(A, x), Solids._normal_at(B, x)))
+    end for A in sf, B in sf for v in (0.1, 0.5, 0.9) if A !== B && Solids._norm(Solids._sub(Solids._npoint(A, 1.0, v), Solids._npoint(B, 0.0, v))) < 1e-9)
+    @test all(S -> S.pu == 3, sf) && crease < 1e-7 && all(f -> f.surface.pu == 2, filter(f -> f.surface isa NurbsSurface, vase.faces))
+    for e in ("side:1|start", "end|side:1")
+        rs = fillet(soap, e, 0.3)
+        pts, tris = triangulate(rs; n = 256)
+        @test isvalid(rs) && 0 < volume(soap) - volume(rs) < 0.3^2 * (12 + 2π) &&
+              isapprox(volume(rs), sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6; rtol = 5e-4)
+    end
+    # straight up from a rounded rectangle: its rims by Pappus (the spandrel along the straight
+    # runs and round the corners at 1 - k r from their axes)
+    rp = loft([(rounded, nothing), (rounded, up(4))])
+    kk = (10 - 3π) / (3 * (4 - π))
+    @test isapprox(volume(rp) - volume(fillet(rp, "end|side:1", 0.3)), 0.09 * (1 - π / 4) * (12 + 2π * (1 - 0.3kk)); rtol = 1e-4)
     # chamfers along a loft's edges from cap to cap: a prism's exactly (its sides flat), a
     # twisted loft's by one face; none where the faces meet smoothly
     lp = loft([(sq(2), nothing), (sq(2), up(6))])

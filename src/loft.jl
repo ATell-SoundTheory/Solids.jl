@@ -11,7 +11,10 @@ nearest holes of the others (its sides named `hole1:side:k` and so on). The prof
 matched piece to piece: each turning as the one before it does and starting where they
 correspond, all split at each other's corners (by fractions of their lengths). Two
 profiles are joined by ruled faces (straight between them); more by smooth faces through
-all of them (cubic between them, quadratic through three). The profiles' pieces are exact.
+all of them (cubic between them, quadratic through three). The profiles' pieces are exact;
+where pieces of different kinds or angles meet smoothly, the sides are cubic by arc length
+there (arcs within 1e-10 of their circles), so that they meet tangentially, as the profiles
+do.
 The faces are named `start`, `end` (the first and last profiles) and `side:k`.
 
 `guides` pin the correspondence: each a list of points in space, one on each profile (in
@@ -102,12 +105,25 @@ function _loftsides!(verts, curves, faces, profs, rl, name, flip::Bool)
         push!(curves, Circle3(W(M, p.c), p.φ > 0 ? nz : _mul(nz, -1.0), p.r))
         Coedge(a, b, length(curves))
     end
-    E1 = [edge(profs[1], p) for p in profs[1][1]]
-    EN = [edge(profs[N], p) for p in profs[N][1]]
+    # (where pieces of different kinds or angles meet smoothly, quadratic pieces' speeds
+    # don't keep one ratio across the profiles at the seam, and the patches would crease
+    # there: then each piece as a cubic by arc length, whose speed at its ends is its length)
+    smooth = isempty(rl) && _creased(profs, m)
+    rows = smooth ? [_cubicrows([(pr[1][k], pr[2]) for pr in profs]) for k in 1:n] : nothing
+    # (an arc's edge then the patch's row: the cubic, not the circle)
+    function rowedge(k, j)
+        p = profs[j][1][k]
+        a, b = vid(W(profs[j][2], p.a)), vid(W(profs[j][2], p.b))
+        push!(curves, Nurbs3(3, rows[k][1], rows[k][2][j], ones(length(rows[k][2][j])), 1))
+        Coedge(a, b, length(curves))
+    end
+    E1 = [smooth && _isarc(profs[1][1][k]) ? rowedge(k, 1) : edge(profs[1], profs[1][1][k]) for k in 1:n]
+    EN = [smooth && _isarc(profs[N][1][k]) ? rowedge(k, N) : edge(profs[N], profs[N][1][k]) for k in 1:n]
     # each piece's patch: the profiles' curves (homogeneous) interpolated across
     patches = map(1:n) do k
-        cws = [_quadpiece(pr[1][k], pr[2], m) for pr in profs]
-        N == 2 && isempty(rl) && return NurbsSurface(2, 1, U, [0.0, 0.0, 1.0, 1.0], [cws[1][1] cws[2][1]], [cws[1][2] cws[2][2]])
+        cws = smooth ? [(rows[k][2][j], ones(length(rows[k][2][j]))) for j in 1:N] : [_quadpiece(pr[1][k], pr[2], m) for pr in profs]
+        Uk, pu = smooth ? (rows[k][1], 3) : (U, 2)
+        N == 2 && isempty(rl) && return NurbsSurface(pu, 1, Uk, [0.0, 0.0, 1.0, 1.0], [cws[1][1] cws[2][1]], [cws[1][2] cws[2][2]])
         nu = length(cws[1][1])
         P = Matrix{V3}(undef, nu, N)
         Wt = zeros(nu, N)
@@ -120,7 +136,7 @@ function _loftsides!(verts, curves, faces, profs, rl, name, flip::Bool)
                 P[i, j] = (C[j, 1] / C[j, 4], C[j, 2] / C[j, 4], C[j, 3] / C[j, 4])
             end
         end
-        NurbsSurface(2, q, U, V, P, Wt)
+        NurbsSurface(pu, q, Uk, V, P, Wt)
     end
     if !isempty(rl)
         ns = [_dir(pr[2], (0.0, 0.0, 1.0)) for pr in profs]
@@ -505,6 +521,72 @@ _area2(pcs) = sum(pcs; init = 0.0) do p
     seg + sign(p.φ) * p.r^2 * (abs(p.φ) - sin(abs(p.φ))) / 2
 end
 
+# whether quadratic pieces of m spans would crease the sides: at a seam smooth in every
+# profile, the ratio of the pieces' speeds there differing between the profiles
+function _creased(profs, m)
+    n = length(profs[1][1])
+    speed(p) = _isarc(p) ? 2m * p.r * sin(abs(p.φ) / 2m) : _norm(_sub(p.b, p.a))
+    for k in 1:n
+        k2 = mod1(k + 1, n)
+        all(pr -> (a = _tangent(pr[1][k], 1.0); b = _tangent(pr[1][k2], 0.0); abs(a[1] * b[2] - a[2] * b[1]) < 1e-9 && a[1] * b[1] + a[2] * b[2] > 0), profs) || continue
+        λs = [speed(pr[1][k]) / speed(pr[1][k2]) for pr in profs]
+        maximum(λs) > minimum(λs) * (1 + 1e-12) && return true
+    end
+    false
+end
+# The pieces at one place of the profiles as cubic B-splines by arc length, on knots shared
+# by them (as many uniform spans as keep the arcs within 1e-10 of their circles): the knots,
+# and each one's control points in space. At its ends each runs at its length (its speed),
+# so that neighbouring patches meet tangentially wherever the profiles are smooth.
+function _cubicrows(pcs)
+    W(M, q) = _move(M, (q[1], q[2], 0.0))
+    D(M, d) = _dir(M, (d[1], d[2], 0.0))
+    scale = 1 + maximum(pm -> maximum(abs, W(pm[2], pm[1].a)), pcs)
+    deriv(p, t) = _isarc(p) ? _mul((-sin(_θa(p) + p.φ * t), cos(_θa(p) + p.φ * t)), p.φ * p.r) : _sub(p.b, p.a)
+    local U, Ps
+    for ns in (4, 8, 16, 32, 64, 128, 256)
+        U = [0.0, 0.0, 0.0, 0.0, (k / ns for k in 1:ns-1)..., 1.0, 1.0, 1.0, 1.0]
+        nc = ns + 3
+        # interpolation at the knots, with the ends' derivatives
+        A = zeros(nc, nc)
+        A[1, 1] = 1.0
+        A[2, 1], A[2, 2] = -3ns, 3ns
+        for i in 1:ns-1
+            t = i / ns
+            sp = _nspan(U, 3, t)
+            Nb, _ = _nbasisd(U, 3, sp, t)
+            for j in 0:3
+                A[i+2, sp-3+j] += Nb[j+1]
+            end
+        end
+        A[nc-1, nc-1], A[nc-1, nc] = -3ns, 3ns
+        A[nc, nc] = 1.0
+        F = lu(A)
+        Ps = map(pcs) do (p, M)
+            B = zeros(nc, 3)
+            f(t) = W(M, _at(p, t))
+            rowof(x) = [x[1] x[2] x[3]]
+            B[1, :] = rowof(f(0.0))
+            B[2, :] = rowof(D(M, deriv(p, 0.0)))
+            for i in 1:ns-1
+                B[i+2, :] = rowof(f(i / ns))
+            end
+            B[nc-1, :] = rowof(D(M, deriv(p, 1.0)))
+            B[nc, :] = rowof(f(1.0))
+            X = F \ B
+            [(X[i, 1], X[i, 2], X[i, 3]) for i in 1:nc]
+        end
+        # (the cubics' distance from the arcs halfway between knots)
+        function C(k, t)
+            sp = _nspan(U, 3, t)
+            Nb, _ = _nbasisd(U, 3, sp, t)
+            reduce(_add, (_mul(Ps[k][sp-3+j], Nb[j+1]) for j in 0:3))
+        end
+        err = maximum(_norm(_sub(C(k, (i - 0.5) / ns), W(pcs[k][2], _at(pcs[k][1], (i - 0.5) / ns)))) for k in eachindex(pcs) for i in 1:ns)
+        err <= 1e-10 * scale && break
+    end
+    U, Ps
+end
 # a piece as a quadratic rational curve of m spans in space: control points and weights
 function _quadpiece(p::Piece, M, m)
     W(q) = _move(M, (q[1], q[2], 0.0))
