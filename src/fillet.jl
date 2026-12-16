@@ -24,7 +24,9 @@ faces, and closed edges where curved faces cross, are bevelled by a tool lofted 
 closed chain), taken away at outside edges and added at inside ones (cut off by the flat
 faces an open edge ends on); their faces must meet at an angle, not almost smoothly.
 Where three straight edges between planes, rounded with one radius (together or one after
-another), meet at an outside corner, the corner is the ball touching all three faces; elsewhere where rounded edges meet, the
+another), meet at an outside corner, the corner is the ball touching all three faces; an
+edge rounded after a larger fillet it runs into tangentially goes on round that fillet's rim
+(unequal radii meeting smoothly: round the larger first); elsewhere where rounded edges meet, the
 corner is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
 fillet(s::Solid, edge, r::Real) = _blend(s, edge, Float64(r), :fillet)
@@ -90,6 +92,23 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
         found = edges(s, n)
         isempty(found) && throw(ArgumentError("there is no edge named $n"))
         append!(es, found)
+    end
+    # an edge running on tangentially into the rim of an outside edge's larger fillet from
+    # before (round that edge first, then these): rounded on round the rim too, the ball
+    # rolling round the corner (unequal radii meeting smoothly)
+    if kind == :fillet
+        bigger(f) = f.surface isa CylinderSurface && f.surface.sense > 0 && endswith(f.name, "fillet") && f.surface.r > r * (1 + 1e-9)
+        grown = true
+        while grown
+            grown = false
+            for e in copy(es), v in (e.a, e.b), x in _edgelist(s)
+                (x == e || x == reverse(e) || any(y -> y == x || y == reverse(x), es)) && continue
+                v in (x.a, x.b) && x.k != 0 && _tangentat(s, e, v, x) || continue
+                any(bigger, _edgefaces(s, x)[1:2]) || continue
+                push!(es, x)
+                grown = true
+            end
+        end
     end
     # where an edge runs on tangentially into another (a straight edge into a rounded
     # corner), the tools must meet end to end: their sections agree there, and an overrun

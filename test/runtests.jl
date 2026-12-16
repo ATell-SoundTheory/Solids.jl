@@ -572,6 +572,10 @@ end
         sc = foldl((x, es) -> fillet(x, es, 2.0), steps; init = b)
         @test isvalid(sc) && volume(sc) ≈ volume(bc) && count(f -> f.surface isa SphereSurface, sc.faces) == 1
     end
+    # unequal radii, the larger first: the smaller ones go on round its rim (a torus at the
+    # corner, by Pappus: the spandrel along the straight runs and round at 2 - k from the axis)
+    ub = fillet(fillet(b, ["+x|+y"], 2.0), ["+y|+z", "+x|+z"], 1.0)
+    @test isvalid(ub) && volume(ub) ≈ 1000 - 10 * (4 - π) - (1 - π / 4) * (16 + π / 2 * (2 - k)) && count(f -> f.surface isa TorusSurface, ub.faces) == 1
     nx = filter(e -> !occursin("x", e), edgenames(bb))
     r2 = fillet(fillet(bb, nx, 1.0), [e for e in edgenames(fillet(bb, nx, 1.0)) if occursin("x", e) && !occursin("fillet", e)], 1.0)
     @test isvalid(r2) && volume(r2) ≈ volume(rb) && count(f -> f.surface isa SphereSurface, r2.faces) == 8
