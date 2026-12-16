@@ -6,16 +6,24 @@
 # Surfaces meeting smoothly taken as one: the nearest part answers.
 struct CompositeSurface <: Surface
     parts::Vector{Surface}
+    last::Base.RefValue{Int}                 # the part found last (tried first)
 end
+CompositeSurface(parts::Vector{Surface}) = CompositeSurface(parts, Ref(1))
+# whether the nearest point of a part is on it (not beyond its edges)
+_onpart(S::NurbsSurface, p::V3) = all(t -> -1e-9 <= t <= 1 + 1e-9, _nnear(S, p)[1:2])
+_onpart(O::NurbsOffset, p::V3) = _onpart(O.S, p)
+_onpart(S::Surface, p::V3) = false
 _partdist(S::NurbsSurface, p::V3) = ((u, v) = _nnear(S, p); _norm(_sub(p, _npoint(S, u, v))) + max(0.0, -u, u - 1, -v, v - 1) * (S.su + S.sv))
 _partdist(O::NurbsOffset, p::V3) = _partdist(O.S, p)
 _partdist(S::Surface, p::V3) = abs(_sdist(S, p))
 function _cpart(c::CompositeSurface, p::V3)
+    _onpart(c.parts[c.last[]], p) && return c.parts[c.last[]]
     best, bd = 1, Inf
     for (k, S) in enumerate(c.parts)
         d = _partdist(S, p)
         d < bd && ((best, bd) = (k, d))
     end
+    c.last[] = best
     c.parts[best]
 end
 _sdist(c::CompositeSurface, p::V3) = _sdist(_cpart(c, p), p)

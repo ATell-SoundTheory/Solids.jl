@@ -494,8 +494,16 @@ function boundingbox(s::Solid)
     ps = [p for f in s.faces for l in f.loops for e in l for p in _samples(s, e, 256)]
     # spheres bulge beyond their boundaries: add their extreme points that lie on the face
     for f in s.faces
-        # tubes, fillets and lofts' patches bulge beyond their edges: add mesh points
-        if f.surface isa Union{TorusSurface,PipeSurface,NurbsSurface}
+        # a fillet's tube is within its radius of its spine
+        if f.surface isa PipeSurface
+            S = f.surface
+            for x in S.sp.ps, k in 1:3, σ in (-1.0, 1.0)
+                push!(ps, _pworld(S, _add(x, ntuple(j -> j == k ? σ * S.r : 0.0, 3))))
+            end
+            continue
+        end
+        # tubes and lofts' patches bulge beyond their edges: add mesh points
+        if f.surface isa Union{TorusSurface,NurbsSurface}
             ix = _PointIndex{V3}(1e-9)
             _mesh!(NTuple{3,Int}[], ix, s, f, f.surface, _loops2d(s, f), f.surface isa TorusSurface ? 128 : 48)
             append!(ps, ix.pts)
