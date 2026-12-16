@@ -780,6 +780,8 @@ end
     Sb = [f.surface for f in bowl.faces if f.surface isa NurbsSurface]
     @test isvalid(bowl) && isapprox(volume(bowl), π * sum(xr(z)^2 for z in range(0, 30; length = 3001)[1:end-1] .+ 0.005) * 0.01; rtol = 1e-4)
     @test all(z -> all(φ -> minimum(T -> abs(Solids._sdist(T, (xr(z) * cos(φ), xr(z) * sin(φ), z))), Sb) < 1e-5, (0.0, 2.0, π)), (7.5, 15.0, 22.5))
+    lo, hi = boundingbox(bowl)     # (the sides bulge beyond the edges)
+    @test isapprox(hi[1], 15; atol = 1e-6) && isapprox(hi[2], 15; atol = 0.1) && isapprox(lo[2], -15; atol = 0.1)
     straight = [(:line, (-10.0, 0.0, 0.0), (-10.0, 0.0, 40.0))]
     two = loft([(sq(10), nothing), (sq(10), up(40))]; rails = [[(:arc, (-38.0, 0.0, 20.0), (0.0, -1.0, 0.0), (10.0, 0.0, 0.0), 2asin(20 / 52))], straight])
     S2 = [f.surface for f in two.faces if f.surface isa NurbsSurface]

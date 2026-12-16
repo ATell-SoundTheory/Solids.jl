@@ -494,9 +494,10 @@ function boundingbox(s::Solid)
     ps = [p for f in s.faces for l in f.loops for e in l for p in _samples(s, e, 256)]
     # spheres bulge beyond their boundaries: add their extreme points that lie on the face
     for f in s.faces
-        if f.surface isa TorusSurface     # tubes bulge beyond their edges: add mesh points
+        # tubes, fillets and lofts' patches bulge beyond their edges: add mesh points
+        if f.surface isa Union{TorusSurface,PipeSurface,NurbsSurface}
             ix = _PointIndex{V3}(1e-9)
-            _mesh!(NTuple{3,Int}[], ix, s, f, f.surface, _loops2d(s, f), 128)
+            _mesh!(NTuple{3,Int}[], ix, s, f, f.surface, _loops2d(s, f), f.surface isa TorusSurface ? 128 : 48)
             append!(ps, ix.pts)
         end
         f.surface isa SphereSurface || continue
