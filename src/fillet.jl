@@ -17,8 +17,9 @@ branch pipe on a pipe, a cross hole) are rounded by a ball rolling along both fa
 about the curve its centre runs on (see `PipeSurface`), and so are the edges of lofts' faces
 along the smooth closed chain an edge is in (a loft's rim, the edge where a boss meets its
 side), or an open edge from one flat face to another (a loft's edge from cap to cap: the
-tube is cut off by their planes). Such an open edge of a loft is bevelled by a tool lofted
-through sections square to it (its faces must meet at an angle, not almost smoothly).
+tube is cut off by their planes). Edges of lofts' faces are bevelled by a tool lofted
+through sections square to them (a ring round a rim), their faces meeting at an angle (not
+almost smoothly) and the edges outside ones.
 Where rounded edges meet, the corner
 is the overlap of the separate fillets. The new faces are named `"fillet"` or `"chamfer"`.
 """
@@ -40,8 +41,7 @@ function _blend(s::Solid, names, r::Float64, kind::Symbol; trim = true)
         if !any(e -> _crossedge(s, e), found) && any(e -> any(f -> f.surface isa NurbsSurface, _edgefaces(s, e)[1:2]), found)
             ch = _smoothchain(s, found[1])
             if kind == :chamfer
-                ch === nothing || throw(ArgumentError("closed chains of edges of lofted faces (rims) can't be bevelled yet"))
-                s = _loftchamfer(s, found[1], r)
+                s = ch === nothing ? _loftchamfer(s, found[1], r) : _rimchamfer(s, ch[1], r)
                 continue
             end
             if ch !== nothing

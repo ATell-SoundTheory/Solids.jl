@@ -833,7 +833,19 @@ end
     @test volume(fillet(vase, ["end|side:1", "end|side:2"], 0.2)) ≈ volume(top)
     both = fillet(top, "side:1|start", 0.3)
     @test isvalid(both) && count(f -> f.name == "fillet", both.faces) == 4 && volume(both) < volume(top)
-    @test_throws "rims) can't be bevelled" chamfer(vase, "end|side:1", 0.2)
+    # rims bevelled by a ring lofted round them: a cylinder's exactly (Pappus: the section
+    # d²/2 at radius 2 - d/3), the vase's top to the chord tolerance (its section by its
+    # meridian: the cap, the curve and the chord), a rim that starts partway round its loop
+    cyl = loft([([circle2d((0, 0), 2)], nothing), ([circle2d((0, 0), 2)], up(5))])
+    cc = chamfer(cyl, "end|side:1", 0.3)
+    @test isvalid(cc) && isapprox(volume(cyl) - volume(cc), 0.3^2 / 2 * 2π * (2 - 0.3 / 3); rtol = 1e-6) && count(f -> f.name == "chamfer", cc.faces) == 2
+    cv = chamfer(vase, "end|side:1", 0.2)
+    @test isvalid(cv) && isapprox(volume(vase) - volume(cv), 0.1007428288833; rtol = 1e-4)
+    rounded = [segment2d((-2, -2), (2, -2)), arc2d((2, -1), 1, -π / 2, π / 2), segment2d((3, -1), (3, 1)), arc2d((2, 1), 1, 0, π / 2),
+               segment2d((2, 2), (-2, 2)), arc2d((-2, 1), 1, π / 2, π / 2), segment2d((-3, 1), (-3, -1)), arc2d((-2, -1), 1, π, π / 2)]
+    soap = loft([(rounded, nothing), ([circle2d((0, 0), 2)], up(4))])
+    cs = chamfer(soap, "side:1|start", 0.3)
+    @test isvalid(cs) && 0 < volume(soap) - volume(cs) < 0.3^2 / 2 * (12 + 2π)
     # chamfers along a loft's edges from cap to cap: a prism's exactly (its sides flat), a
     # twisted loft's by one face; none where the faces meet smoothly
     lp = loft([(sq(2), nothing), (sq(2), up(6))])
@@ -842,6 +854,14 @@ end
     @test isvalid(cp) && volume(cp) ≈ 96 - 0.5^2 / 2 * 6 && count(f -> f.name == "chamfer", cp.faces) == 1
     ct = chamfer(twisted, "side:1|side:2", 0.2)
     @test isvalid(ct) && count(f -> f.name == "chamfer", ct.faces) == 1 && 0 < volume(twisted) - volume(ct) < 0.2^2 / 2 * 7
+    # an edge of a cap between corners, cut off by the sides: a frustum's flat sides, as the
+    # chamfer's plane cuts it
+    fr = loft([(sq(2), nothing), (sq(1.2), up(6))])
+    cf = chamfer(fr, "end|side:1", 0.2)
+    A, B = (0.0, -1.0, 6.0), Solids._add((0.0, -1.2, 6.0), Solids._mul(Solids._unit((0.0, -0.8, -6.0)), 0.2))
+    X = Solids._unit(Solids._sub(B, A))
+    cut = transform(box((-9, -9, 0), (9, 9, 9)), Solids._framemotor(A, X, (1.0, 0.0, 0.0)))
+    @test isvalid(cf) && volume(fr) - volume(cf) ≈ volume(intersect(fr, cut))
     duct = loft([([circle2d((0, 0), 2)], nothing), (sq(2), up(4))])
     @test_throws "almost smoothly" chamfer(duct, "side:1|side:2", 0.2)
     # hollow lofts: the sides moved in exactly (offset patches), the seams moved with them

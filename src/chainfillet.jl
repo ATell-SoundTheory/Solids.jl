@@ -45,7 +45,7 @@ function _smoothchain(s::Solid, e::Coedge)
         while true
             nxt = l[mod1(k + 1, n)]
             mod1(k + 1, n) == i && return chain, f
-            _tangentat(s, l[k], l[k].b, nxt) || break
+            _tangentat(s, l[mod1(k, n)], l[mod1(k, n)].b, nxt) || break
             push!(chain, nxt)
             k += 1
         end
@@ -375,24 +375,14 @@ function _openfillet(s::Solid, e::Coedge, r::Float64)
     out
 end
 
-# Bevel an open edge of a loft's faces (from cap to cap) by d along both faces: a tool lofted
-# through sections square to the edge (each the triangle of the points of both faces at
-# distance d from the edge and a point outside the corner), reaching past the edge's ends,
-# taken away. Its face through the sections' chords is the chamfer.
-function _loftchamfer(s::Solid, e::Coedge, d::Float64)
-    f1, f2, e = _edgefaces(s, e)
-    S1, S2 = f1.surface, f2.surface
-    K, s0, s1 = _curve(s, e)
-    pt(t) = _eval(K, t)
-    h = 1e-5 * (abs(s1 - s0) + 1)
-    tan(t) = _unit(_sub(pt(t + h), pt(t - h)))
-    speed = _norm(_sub(pt(s1), pt(s0))) / abs(s1 - s0) + 1e-300
-    L = sum(k -> _norm(_sub(pt(s0 + (s1 - s0) * k / 32), pt(s0 + (s1 - s0) * (k - 1) / 32))), 1:32)
-    ext = 2d / speed * sign(s1 - s0)
-    _, _, convex = _wedge(f1, f2, pt((s0 + s1) / 2), tan((s0 + s1) / 2))
-    convex || throw(ArgumentError("inside edges of lofted faces can't be bevelled yet"))
-    # the point of surface S in the plane square to the edge at E, at distance d from E
-    function onface(S, E, T, x)
+# A chamfer tool's section at E on an edge with tangent T between faces f1, f2 (surfaces S1,
+# S2, which may be composites of smooth pieces): the triangle of the points of both faces at
+# distance d from E square to the edge (the chord pushed past both faces, so that the chamfer
+# crosses them) and a point outside the corner, with its frame; its corners in space; and the
+# chord's ends on the faces.
+_convexat(f1, f2, E, T) = _wedge(f1, f2, E, T)[3] || throw(ArgumentError("inside edges of lofted faces can't be bevelled yet"))
+function _chamfersection(f1, f2, S1, S2, E, T, d)
+    function onface(S, x)
         for _ in 1:40
             w = _sub(x, E)
             F = (_sdist(S, x), _dot(w, T), _dot(w, w) - d^2)
@@ -402,39 +392,101 @@ function _loftchamfer(s::Solid, e::Coedge, d::Float64)
         abs(_sdist(S, x)) < 1e-8 * (1 + d) || throw(ArgumentError("the chamfer is too large for this edge"))
         x
     end
-    # a section at t: its triangle's pieces and frame, and the chord's ends on the faces
-    function section(t)
-        E, T = pt(t), tan(t)
-        # (where the faces meet smoothly the chamfer would graze them)
-        _dot(_normal_at(S1, E), _normal_at(S2, E)) < cos(deg2rad(10)) ||
-            throw(ArgumentError("can't bevel an edge where its faces meet almost smoothly"))
-        u1, u2, _ = _wedge(f1, f2, E, T)
-        c1, c2 = onface(S1, E, T, _add(E, _mul(u1, d))), onface(S2, E, T, _add(E, _mul(u2, d)))
-        f1p, f2p = c1, c2
-        # (the chord reaching past both faces, so that the chamfer crosses them, and the
-        # tool's other faces outside the corner)
-        w = _unit(_sub(c1, c2))
-        c1, c2 = _add(c1, _mul(w, 0.5d)), _sub(c2, _mul(w, 0.5d))
-        # (outward: the faces' normals together, defined where they meet smoothly too)
-        o = _add(E, _mul(_unit(_add(_normal_at(S1, E), _normal_at(S2, E))), 2d))
-        x = _unit(_sub(c1, E))
-        y = _cross(T, x)
-        q(p) = (_dot(_sub(p, E), x), _dot(_sub(p, E), y))
-        a, b, c = q(c1), q(c2), q(o)
-        ([segment2d(a, b), segment2d(b, c), segment2d(c, a)], _framemotor(E, x, y)), (c1, c2, o), (f1p, f2p)
-    end
-    # as many sections as keep the tool's chamfer within 1e-5 d of the chords between them
+    n1, n2 = _normal_at(S1, E), _normal_at(S2, E)
+    # (where the faces meet smoothly the chamfer would graze them)
+    _dot(n1, n2) < cos(deg2rad(10)) || throw(ArgumentError("can't bevel an edge where its faces meet almost smoothly"))
+    u1, u2, _ = _wedge(f1, f2, E, T)
+    c1, c2 = onface(S1, _add(E, _mul(u1, d))), onface(S2, _add(E, _mul(u2, d)))
+    m = (c1, c2)
+    w = _unit(_sub(c1, c2))
+    c1, c2 = _add(c1, _mul(w, 0.5d)), _sub(c2, _mul(w, 0.5d))
+    o = _add(E, _mul(_unit(_add(n1, n2)), 2d))
+    x = _unit(_sub(c1, E))
+    y = _cross(T, x)
+    q(p) = (_dot(_sub(p, E), x), _dot(_sub(p, E), y))
+    a, b, c = q(c1), q(c2), q(o)
+    ([segment2d(a, b), segment2d(b, c), segment2d(c, a)], _framemotor(E, x, y)), (c1, c2, o), m
+end
+
+# a tool lofted through sections at ts (guided at the triangles' corners: one face each side),
+# with as many sections between as keep its chamfer within 1e-5 d of the chords between them
+function _chambertool(sec, a, b, d)
     local tool
     for n in (8, 16, 32, 64)
-        ts = range(s0 - ext, s1 + ext; length = n + 1)
-        ss = [section(t) for t in ts]
-        # (guided at the triangles' corners: one face each side of the tool)
+        ts = range(a, b; length = n + 1)
+        ss = [sec(t) for t in ts]
         tool = loft([x[1] for x in ss]; guides = [[x[2][i] for x in ss] for i in 1:3])
         m = ss[1][3]
         k = findfirst(f -> all(p -> abs(_sdist(f.surface, p)) < 1e-9 * (1 + d), m), tool.faces)
         k === nothing && break
-        mids = [section((ts[i] + ts[i+1]) / 2)[3] for i in 1:n]
+        mids = [sec((ts[i] + ts[i+1]) / 2)[3] for i in 1:n]
         maximum(abs(_sdist(tool.faces[k].surface, p)) for m2 in mids for p in m2) < 1e-5 * d && break
     end
+    tool
+end
+
+# Bevel an open edge of a loft's faces (from cap to cap) by d along both faces: a tool lofted
+# through sections square to the edge, reaching past the edge's ends, taken away. Its face
+# through the sections' chords is the chamfer.
+function _loftchamfer(s::Solid, e::Coedge, d::Float64)
+    f1, f2, e = _edgefaces(s, e)
+    K, s0, s1 = _curve(s, e)
+    pt(t) = _eval(K, t)
+    h = 1e-5 * (abs(s1 - s0) + 1)
+    tan(t) = _unit(_sub(pt(t + h), pt(t - h)))
+    speed = _norm(_sub(pt(s1), pt(s0))) / abs(s1 - s0) + 1e-300
+    ext = 2d / speed * sign(s1 - s0)
+    _convexat(f1, f2, pt((s0 + s1) / 2), tan((s0 + s1) / 2))
+    tool = _chambertool(t -> _chamfersection(f1, f2, f1.surface, f2.surface, pt(t), tan(t), d), s0 - ext, s1 + ext, d)
     setdiff(s, _rename(tool, Dict(nm => "chamfer" for nm in facenames(tool))))
+end
+
+# Bevel a closed smooth chain of edges (a loft's rim; coedges as a loop of a face has them):
+# a ring of two tools lofted along its halves through the same sections where they meet,
+# welded there, taken away.
+function _rimchamfer(s::Solid, chain::Vector{Coedge}, d::Float64)
+    face(e) = first(f for f in s.faces for l in f.loops if e in l)
+    F1, F2 = [face(e) for e in chain], [face(reverse(e)) for e in chain]
+    surf(fs) = (u = unique(f -> objectid(f.surface), fs); length(u) == 1 ? u[1].surface : CompositeSurface(Surface[f.surface for f in u]))
+    S1, S2 = surf(F1), surf(F2)
+    # the chain by arc length
+    Ks = [_curve(s, e) for e in chain]
+    lens = [sum(k -> _norm(_sub(_eval(K, a + (b - a) * k / 64), _eval(K, a + (b - a) * (k - 1) / 64))), 1:64) for (K, a, b) in Ks]
+    acc = cumsum([0.0; lens])
+    Ltot = acc[end]
+    function sec(t)
+        t = mod(t, Ltot)
+        i = clamp(searchsortedlast(acc, t), 1, length(chain))
+        K, a, b = Ks[i]
+        θ = a + (b - a) * (t - acc[i]) / lens[i]
+        h = 1e-5 * (abs(b - a) + 1)
+        _chamfersection(F1[i], F2[i], S1, S2, _eval(K, θ), _unit(_sub(_eval(K, θ + h), _eval(K, θ - h))), d)
+    end
+    K, a, b = Ks[1]
+    _convexat(F1[1], F2[1], _eval(K, (a + b) / 2), _unit(_sub(_eval(K, (a + b) / 2 + 1e-5), _eval(K, (a + b) / 2 - 1e-5))))
+    halves = [_chambertool(sec, 0.0, Ltot / 2, d), _chambertool(sec, Ltot / 2, Ltot, d)]
+    ring = _weld(halves, ("start", "end"))
+    problems = check(ring)
+    isempty(problems) || throw(ArgumentError("can't bevel this rim: " * join(first(problems, 3), "; ")))
+    setdiff(s, _rename(ring, Dict(nm => "chamfer" for nm in facenames(ring))))
+end
+
+# solids joined where faces of theirs (named `drop`) coincide: those faces gone, the vertices
+# there merged (the faces' edges, the same on both sides, then shared)
+function _weld(parts, drop)
+    tol = 1e-9 * (1 + maximum(p -> maximum(abs, p), (x for b in parts for x in b.vertices)))
+    verts, curves, faces = V3[], _Curve3[], Face[]
+    for b in parts
+        vm = map(b.vertices) do x
+            k = findfirst(y -> _norm(_sub(x, y)) <= tol, verts)
+            k === nothing ? (push!(verts, x); length(verts)) : k
+        end
+        off = length(curves)
+        append!(curves, b.circles)
+        for f in b.faces
+            f.name in drop && continue
+            push!(faces, Face(f.surface, [[Coedge(vm[x.a], vm[x.b], x.k == 0 ? 0 : sign(x.k) * (abs(x.k) + off)) for x in l] for l in f.loops], f.name))
+        end
+    end
+    Solid(verts, curves, faces)
 end
