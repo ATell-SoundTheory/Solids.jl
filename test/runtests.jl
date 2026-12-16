@@ -773,6 +773,21 @@ end
     @test isvalid(gd) && length(along) == 8 && all(((a, b),) -> abs(mod(atan(b[2], b[1]) - atan(a[2], a[1]) + π, 2π) - π) < 1e-9, along)
     hyp = loft([([circle2d((0, 0), 10)], nothing), ([circle2d((0, 0), 10)], up(30))]; guides = [[(10.0, 0.0, 0.0), (0.0, 10.0, 30.0)]])
     @test isvalid(hyp) && volume(hyp) ≈ 2000π
+    # rails: one scales whole sections (a solid of revolution with the rail as its outline)
+    rail = [(:arc, (-10.0, 0.0, 15.0), (0.0, -1.0, 0.0), (10.0, 0.0, 0.0), acos(0.28))]
+    bowl = loft([([circle2d((0, 0), 10)], nothing), ([circle2d((0, 0), 10)], up(30))]; rails = [rail])
+    xr(z) = -10 + sqrt(625 - (z - 15)^2)
+    Sb = [f.surface for f in bowl.faces if f.surface isa NurbsSurface]
+    @test isvalid(bowl) && isapprox(volume(bowl), π * sum(xr(z)^2 for z in range(0, 30; length = 3001)[1:end-1] .+ 0.005) * 0.01; rtol = 1e-4)
+    @test all(z -> all(φ -> minimum(T -> abs(Solids._sdist(T, (xr(z) * cos(φ), xr(z) * sin(φ), z))), Sb) < 1e-5, (0.0, 2.0, π)), (7.5, 15.0, 22.5))
+    straight = [(:line, (-10.0, 0.0, 0.0), (-10.0, 0.0, 40.0))]
+    two = loft([(sq(10), nothing), (sq(10), up(40))]; rails = [[(:arc, (-38.0, 0.0, 20.0), (0.0, -1.0, 0.0), (10.0, 0.0, 0.0), 2asin(20 / 52))], straight])
+    S2 = [f.surface for f in two.faces if f.surface isa NurbsSurface]
+    @test isvalid(two) && all(p -> minimum(T -> abs(Solids._sdist(T, p)), S2) < 1e-6, ((14.0, 0.0, 20.0), (-10.0, 0.0, 20.0)))
+    cut = box((-20, -20, 15), (20, 20, 25))
+    @test isvalid(setdiff(two, cut)) && volume(setdiff(two, cut)) + volume(intersect(two, cut)) ≈ volume(two)
+    @test_throws "rail 1 doesn't meet profile 2" loft([(sq(10), nothing), (sq(10), up(40))]; rails = [[(:line, (10.0, 0.0, 0.0), (10.0, 0.0, 20.0))]])
+    @test_throws "rail 1 doesn't meet profile 1 on its outline" loft([(sq(10), nothing), (sq(10), up(40))]; rails = [[(:line, (30.0, 0.0, 0.0), (30.0, 0.0, 40.0))]])
     @test_throws "isn't on profile 1" loft([([circle2d((0, 0), 10)], nothing), ([circle2d((0, 0), 10)], up(30))]; guides = [[(10.0, 1.0, 0.0), (0.0, 10.0, 30.0)]])
     @test_throws "same order" loft([([circle2d((0, 0), 20)], nothing), (rect, up(40))];
                                    guides = [[oncircle(cs[1]), (25.0, -12.0, 40.0)], [oncircle(cs[2]), (-25.0, 12.0, 40.0)], [oncircle(cs[3]), (25.0, 12.0, 40.0)]])

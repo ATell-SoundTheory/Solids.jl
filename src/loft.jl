@@ -2,7 +2,7 @@
 # profiles' pieces (stage 1: ruled between two profiles with the same number of pieces).
 
 """
-    loft(sections; guides = []) -> Solid
+    loft(sections; guides = [], rails = []) -> Solid
 
 The solid through closed profiles, each a pair `(pieces, at)` of segments and arcs (as for
 [`extrude`](@ref)) in the `xy` plane of the PGA3D motor `at`, in order. The profiles are
@@ -16,15 +16,26 @@ The faces are named `start`, `end` (the first and last profiles) and `side:k`.
 the profiles' order), that are joined. The profiles then start at the first guide and are
 matched by fractions of length between consecutive guides only; the guides must come in the
 same order around every profile.
+
+`rails` are curves the sides follow between the profiles: each a path of pieces end to end
+(as for [`sweep`](@ref)) from the first profile to the last, meeting each profile (where it
+is a guide). Between the profiles each section of the sides is turned, scaled and moved
+along the loft so that its point at a rail is on the rail, blended between rails around the
+profile (one rail: the whole section). The sides are cubic along the loft then, through the
+profiles exactly and along the rails within a small fraction of their size.
 """
-function loft(sections::AbstractVector; guides = [])
+function loft(sections::AbstractVector; guides = [], rails = [])
     length(sections) >= 2 || throw(ArgumentError("a loft needs two profiles or more"))
     # (a whole circle as two halves: patches that close on themselves would need a periodic
     # domain)
     halves(pcs) = length(pcs) == 1 && _isarc(pcs[1]) && abs(pcs[1].φ) >= 2π - 1e-9 ?
                   (p = pcs[1]; θ = atan(p.a[2] - p.c[2], p.a[1] - p.c[1]); [_arcpiece(p.c, p.r, θ, p.φ / 2), _arcpiece(p.c, p.r, θ + p.φ / 2, p.φ / 2)]) : pcs
     profs = [([p for p in pcs], at === nothing ? PGA.translation(0.0, 0.0, 0.0) : at) for (pcs, at) in sections]
-    profs = isempty(guides) ? _matchprofiles(profs) : _guidedprofiles(profs, guides)
+    # rails: where each meets the profiles' planes (guides there)
+    rl = [_rail(r, profs, k) for (k, r) in enumerate(rails)]
+    names = [["guide $k" for k in eachindex(guides)]; ["rail $k" for k in eachindex(rl)]]
+    guides = [collect(guides); [r.points for r in rl]]
+    profs = isempty(guides) ? _matchprofiles(profs) : _guidedprofiles(profs, guides; names)
     profs = [(halves(pcs), at) for (pcs, at) in profs]
     N = length(profs)
     n = length(profs[1][1])
@@ -69,7 +80,7 @@ function loft(sections::AbstractVector; guides = [])
     # each piece's patch: the profiles' curves (homogeneous) interpolated across
     patches = map(1:n) do k
         cws = [_quadpiece(pr[1][k], pr[2], m) for pr in profs]
-        N == 2 && return NurbsSurface(2, 1, U, [0.0, 0.0, 1.0, 1.0], [cws[1][1] cws[2][1]], [cws[1][2] cws[2][2]])
+        N == 2 && isempty(rl) && return NurbsSurface(2, 1, U, [0.0, 0.0, 1.0, 1.0], [cws[1][1] cws[2][1]], [cws[1][2] cws[2][2]])
         nu = length(cws[1][1])
         P = Matrix{V3}(undef, nu, N)
         Wt = zeros(nu, N)
@@ -84,11 +95,22 @@ function loft(sections::AbstractVector; guides = [])
         end
         NurbsSurface(2, q, U, V, P, Wt)
     end
+    if !isempty(rl)
+        ns = [_dir(pr[2], (0.0, 0.0, 1.0)) for pr in profs]
+        ns = [_mul(ns[j], sign(_dot(ns[j], _sub(cs[min(j + 1, N)], cs[max(j - 1, 1)])))) for j in 1:N]
+        # each rail at the start of a piece (the guide's corner on the first profile)
+        ks = map(rl) do r
+            k = findfirst(p -> _norm(_sub(W(profs[1][2], p.a), r.points[1])) <= 1e-6 * (1 + _norm(r.points[1])), profs[1][1])
+            k === nothing && throw(ArgumentError("a rail must start at a corner of the first profile"))
+            k
+        end
+        patches, q, V = _railpatches(patches, rl, ks, U, q, V, vs, cs, ns)
+    end
     # the edges along the loft: straight between two profiles, else the patches' first
     # columns (shared by the neighbouring patches)
     along = map(1:n) do k
         a, b = E1[k].a, EN[k].a
-        N == 2 && return Coedge(a, b, 0)
+        N == 2 && isempty(rl) && return Coedge(a, b, 0)
         S = patches[k]
         push!(curves, Nurbs3(q, V, S.P[1, :], S.W[1, :], 1))
         Coedge(a, b, length(curves))
@@ -111,6 +133,144 @@ function loft(sections::AbstractVector; guides = [])
     isempty(problems) || throw(ArgumentError("can't loft these profiles: " * join(first(problems, 3), "; ")))
     volume(s) > 0 || throw(ArgumentError("can't loft these profiles (the sides cross)"))
     s
+end
+
+# --- rails ---------------------------------------------------------------------------------------
+
+# a rail: its pieces, their lengths, and where it meets each profile's plane (arc length along
+# it and the point), in order
+function _rail(path, profs, k)
+    pcs = [_pathpiece(p) for p in path]
+    isempty(pcs) && throw(ArgumentError("rail $k is empty"))
+    lens = [p[1] == :line ? _norm(_sub(p[3], p[2])) : _norm(_sub(p[4], p[2])) * p[5] for p in pcs]
+    R = (pcs = pcs, lens = lens, L = sum(lens))
+    ss = Float64[]
+    lo = 0.0
+    for (j, pr) in enumerate(profs)
+        o, n = _move(pr[2], (0.0, 0.0, 0.0)), _dir(pr[2], (0.0, 0.0, 1.0))
+        s = _railcross(R, x -> _dot(_sub(x, o), n), lo, R.L)
+        s === nothing && throw(ArgumentError("rail $k doesn't meet profile $j"))
+        push!(ss, s)
+        lo = s
+    end
+    (pcs = pcs, lens = lens, L = R.L, s = ss, points = [_railpoint(R, s) for s in ss])
+end
+# the point at arc length s along a rail
+function _railpoint(R, s)
+    k = 1
+    while k < length(R.pcs) && s > R.lens[k]
+        s -= R.lens[k]
+        k += 1
+    end
+    p = R.pcs[k]
+    t = clamp(s / R.lens[k], 0.0, 1.0)
+    p[1] == :line && return _add(p[2], _mul(_sub(p[3], p[2]), t))
+    c, n, a, θ = p[2], p[3], p[4], p[5]
+    d = _sub(a, c)
+    _add(c, _add(_mul(d, cos(t * θ)), _mul(_cross(n, d), sin(t * θ))))
+end
+# the first arc length in [lo, hi] where f (of points on the rail) is zero, or nothing
+function _railcross(R, f, lo, hi)
+    tol = 1e-9 * (1 + R.L)
+    abs(f(_railpoint(R, lo))) <= 1e3 * tol && return lo
+    ts = range(lo, hi; length = 257)
+    vals = [f(_railpoint(R, t)) for t in ts]
+    for i in 2:length(ts)
+        abs(vals[i]) <= 1e3 * tol && return ts[i]
+        if sign(vals[i]) != sign(vals[i-1])
+            a, b, fa = ts[i-1], ts[i], vals[i-1]
+            for _ in 1:80
+                m = (a + b) / 2
+                fm = f(_railpoint(R, m))
+                sign(fm) == sign(fa) ? ((a, fa) = (m, fm)) : (b = m)
+            end
+            return (a + b) / 2
+        end
+    end
+    nothing
+end
+# The patches made to follow the rails: sections between the profiles (at their parameters
+# and K more in each gap), each turned about the loft's direction there, scaled and moved
+# along it so that its point at each rail is on the rail (blended around the profile between
+# rails), then the sections interpolated by cubics along the loft.
+function _railpatches(patches, rl, ks, U, q, V, vs, cs, ns; K = 12)
+    n, N = length(patches), length(vs)
+    nu = size(patches[1].P, 1)
+    H(S, i, j) = (w = S.W[i, j]; [w .* collect(S.P[i, j]); w])
+    # a section: each patch's row of homogeneous control points at v
+    function section(v)
+        span = _nspan(V, q, v)
+        Nb, _ = _nbasisd(V, q, span, v)
+        [[sum(Nb[a+1] .* H(S, i, span - q + a) for a in 0:q) for i in 1:nu] for S in patches]
+    end
+    pt(h) = (h[1] / h[4], h[2] / h[4], h[3] / h[4])
+    vsamp = Float64[]
+    for j in 1:N-1, l in 0:K-1
+        push!(vsamp, vs[j] + (vs[j+1] - vs[j]) * l / K)
+    end
+    push!(vsamp, 1.0)
+    # the rails around the profile (in pieces), sorted
+    order = sortperm(ks)
+    tr = Float64.(ks[order] .- 1)
+    secs = map(vsamp) do v
+        sec = section(v)
+        j = clamp(searchsortedlast(vs, v), 1, N - 1)
+        f = (v - vs[j]) / (vs[j+1] - vs[j])
+        nv = _unit(_add(_mul(ns[j], 1 - f), _mul(ns[j+1], f)))
+        c = _mul(reduce(_add, (pt(sec[k][i]) for k in 1:n for i in (1, (nu + 1) ÷ 2))), 1 / (2n))
+        # each rail's map: scale and turn in the section's plane, and a move along nv
+        maps = map(order) do r
+            R, k = rl[r], ks[r]
+            a = pt(sec[k][1])
+            s = _railcross(R, x -> _dot(_sub(x, c), nv), R.s[j], R.s[j+1])
+            s === nothing && throw(ArgumentError("rail $r doesn't cross the sections between profiles $j and $(j + 1)"))
+            b = _railpoint(R, s)
+            ai, bi = _sub(_sub(a, c), _mul(nv, _dot(_sub(a, c), nv))), _sub(_sub(b, c), _mul(nv, _dot(_sub(b, c), nv)))
+            _norm(ai) > 1e-9 * (1 + _norm(c)) || throw(ArgumentError("rail $r passes through the middle of a section"))
+            (_norm(bi) / _norm(ai), atan(_dot(_cross(ai, bi), nv), _dot(ai, bi)), _dot(_sub(b, c), nv) - _dot(_sub(a, c), nv))
+        end
+        map(1:n) do k
+            map(1:nu) do i
+                t = (k - 1) + (i - 1) / (nu - 1)
+                sc, φ, h = _railblend(maps, tr, t, n)
+                x = pt(sec[k][i])
+                d = _sub(x, c)
+                dn = _dot(d, nv)
+                di = _sub(d, _mul(nv, dn))
+                y = _add(c, _add(_mul(_add(_mul(di, cos(φ)), _mul(_cross(nv, di), sin(φ))), sc), _mul(nv, dn + h)))
+                [sec[k][i][4] .* collect(y); sec[k][i][4]]
+            end
+        end
+    end
+    V2, Vinv = _interpknots(vsamp, 3)
+    newp = map(1:n) do k
+        P = Matrix{V3}(undef, nu, length(vsamp))
+        Wt = zeros(nu, length(vsamp))
+        for i in 1:nu
+            C = Vinv * reduce(vcat, (secs[l][k][i]' for l in eachindex(vsamp)))
+            for j in axes(C, 1)
+                C[j, 4] > 1e-9 || throw(ArgumentError("can't loft along these rails"))
+                Wt[i, j] = C[j, 4]
+                P[i, j] = (C[j, 1] / C[j, 4], C[j, 2] / C[j, 4], C[j, 3] / C[j, 4])
+            end
+        end
+        NurbsSurface(2, 3, U, V2, P, Wt)
+    end
+    newp, 3, V2
+end
+# the rails' maps blended at t around the profile (in pieces, n of them): linearly between
+# the rails before and after (cyclically)
+function _railblend(maps, tr, t, n)
+    length(maps) == 1 && return maps[1]
+    i = searchsortedlast(tr, t)
+    i1, i2 = i == 0 ? (length(tr), 1) : (i, i == length(tr) ? 1 : i + 1)
+    t1, t2 = tr[i1], tr[i2]
+    span = mod(t2 - t1, n)
+    span == 0 && (span = n)
+    w = mod(t - t1, n) / span
+    (s1, φ1, h1), (s2, φ2, h2) = maps[i1], maps[i2]
+    dφ = mod(φ2 - φ1 + π, 2π) - π
+    (s1 + w * (s2 - s1), φ1 + w * dφ, h1 + w * (h2 - h1))
 end
 
 # interpolation at the parameters vs by degree q: the knots (averaged) and the inverse of
@@ -176,7 +336,7 @@ function _matchto(p1, p2; start = true)
 end
 # profiles turned as the first turns and split at guides (points in space, one on each
 # profile), then between guides at each other's corners (by fractions of length there)
-function _guidedprofiles(profs, guides)
+function _guidedprofiles(profs, guides; names = ["guide $k" for k in eachindex(guides)])
     N = length(profs)
     G = [collect(g) for g in guides]
     all(g -> length(g) == N, G) || throw(ArgumentError("each guide needs one point on each of the $N profiles"))
@@ -185,7 +345,7 @@ function _guidedprofiles(profs, guides)
         profs[k] = _matchto(profs[k-1], profs[k]; start = false)
     end
     # each guide's place along each profile (arc length from its start)
-    pos = [_alongloop(profs[j], G[k][j], k, j) for j in 1:N, k in eachindex(G)]
+    pos = [_alongloop(profs[j], G[k][j], names[k], j) for j in 1:N, k in eachindex(G)]
     Ls = [sum(_plen, pr[1]) for pr in profs]
     order = sortperm(pos[1, :])
     for j in 2:N
@@ -228,7 +388,7 @@ function _guidedprofiles(profs, guides)
     out
 end
 # where a point in space lies along a profile (arc length from its start)
-function _alongloop(pr, x, k, j)
+function _alongloop(pr, x, name, j)
     pcs, M = pr
     o, ex, ey, ez = _move(M, (0.0, 0.0, 0.0)), _dir(M, (1.0, 0.0, 0.0)), _dir(M, (0.0, 1.0, 0.0)), _dir(M, (0.0, 0.0, 1.0))
     d = _sub(x, o)
@@ -248,7 +408,8 @@ function _alongloop(pr, x, k, j)
         acc += _plen(p)
     end
     tol = 1e-6 * max(1.0, L)
-    (best <= tol && abs(_dot(d, ez)) <= tol) || throw(ArgumentError("point $j of guide $k isn't on profile $j"))
+    (best <= tol && abs(_dot(d, ez)) <= tol) ||
+        throw(ArgumentError(startswith(string(name), "rail") ? "$name doesn't meet profile $j on its outline" : "point $j of $name isn't on profile $j"))
     mod(at, L)
 end
 _plen(p::Piece) = _isarc(p) ? p.r * abs(p.φ) : _norm(_sub(p.b, p.a))
