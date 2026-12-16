@@ -374,7 +374,7 @@ end
 function _mesh!(tris, ix, s::Solid, f::Face, S::_Patch, lps, n)
     m = n isa _Res ? n.n : n
     du, dv = _nsteps(S, lps, n)
-    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), min(du, _su(S) / max(8, m ÷ 2)), min(dv, _sv(S) / max(2, m ÷ 8)), _nurbssign(S, lps) < 0)
+    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), min(du, _su(S) / max(8, m ÷ 2)), min(dv, _sv(S) / max(2, m ÷ 8)), _nurbssign(S, lps) < 0; n = m)
 end
 # Mesh steps in the domain along u and v: turning at most 2π/n per step (as arcs do), and with
 # chords within the tolerance, by the patch's curvature across each direction (sampled over the

@@ -666,11 +666,11 @@ end
 
 # vertical strips of the domain between the boundary pieces, as on surfaces of revolution
 function _mesh!(tris, ix, s::Solid, f::Face, S::PipeSurface, lps, n)
-    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), 2π * S.ρ / _turns(n, S.ρ), 2π * S.r / _turns(n, S.r), _pipesign(S, lps) < 0)
+    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), 2π * S.ρ / _turns(n, S.ρ), 2π * S.r / _turns(n, S.r), _pipesign(S, lps) < 0; n = n isa _Res ? n.n : n)
 end
 # strips of a domain at steps su (across u), cut into quads between the boundary pieces (in
 # steps of at most sv), mapped by P; flipped where the domain's normal points in
-function _stripmesh!(tris, ix, lps, Pm, su, sv, flip)
+function _stripmesh!(tris, ix, lps, Pm, su, sv, flip; n = 0)
     pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : Piece[p])]
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
     us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / su) + 1)))]))
@@ -683,6 +683,17 @@ function _stripmesh!(tris, ix, lps, Pm, su, sv, flip)
         dv > du || continue
         k = ceil(Int, dv)
         k > 1 && append!(us, (_at(p, t)[1] for t in range(0.0, 1.0; length = k + 1)[2:end-1]))
+    end
+    # (and a curved piece turning in space, as a tube's end cut by a curved face: a break
+    # where it has turned another 2π/n, as arcs are divided)
+    if n > 0
+        for p in pieces
+            _isgen(p) || continue
+            xs = [Pm(_at(p, t)...) for t in range(0.0, 1.0; length = 17)]
+            Θ = sum(i -> (a = _sub(xs[i], xs[i-1]); b = _sub(xs[i+1], xs[i]); _norm(a) * _norm(b) > 0 ? acos(clamp(_dot(_unit(a), _unit(b)), -1.0, 1.0)) : 0.0), 2:16)
+            k = ceil(Int, Θ * n / 2π)
+            k > 1 && append!(us, (_at(p, t)[1] for t in range(0.0, 1.0; length = k + 1)[2:end-1]))
+        end
     end
     # (breaks crowding others dropped, but never a piece's end)
     sort!(unique!(us))

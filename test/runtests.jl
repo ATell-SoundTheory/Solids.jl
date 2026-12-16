@@ -848,6 +848,22 @@ end
     @test volume(fillet(vase, ["end|side:1", "end|side:2"], 0.2)) ≈ volume(top)
     both = fillet(top, "side:1|start", 0.3)
     @test isvalid(both) && count(f -> f.name == "fillet", both.faces) == 4 && volume(both) < volume(top)
+    # an edge of a cap from corner to corner, cut off by the sides (curved faces) where it ends:
+    # a frustum's as the same frustum's of planes (the side planes through its edges), and
+    # its mesh closes round the tube's ends
+    fz = loft([(sq(20), nothing), (sq(12), up(60))])
+    pf = box((-30, -30, 0), (30, 30, 60))
+    for (n, q) in (((0.0, -60.0, 8.0), (0.0, -20.0, 0.0)), ((60.0, 0.0, 8.0), (20.0, 0.0, 0.0)), ((0.0, 60.0, 8.0), (0.0, 20.0, 0.0)), ((-60.0, 0.0, 8.0), (-20.0, 0.0, 0.0)))
+        pf = setdiff(pf, Solids._halfsolid(Solids.PlaneSurface(Solids._plane(Solids._unit(n), q)), 200.0))
+    end
+    pf = Solid(pf.vertices, pf.circles, [Face(f.surface, f.loops, Solids._normal_at(f.surface, pf.vertices[f.loops[1][1].a])[2] < -0.9 ? "s1" : f.name == "+z" ? "top" : "o$i") for (i, f) in enumerate(pf.faces)])
+    ef = fillet(fz, "end|side:1", 2.0)
+    pts, tris = triangulate(ef; n = 256)
+    @test isvalid(ef) && volume(fz) - volume(ef) ≈ volume(pf) - volume(fillet(pf, "s1|top", 2.0)) &&
+          isapprox(volume(ef), sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6; rtol = 2e-6)
+    et = fillet(twisted, "end|side:1", 0.2)
+    @test isvalid(et) && count(f -> f.name == "fillet", et.faces) == 1 && volume(et) < volume(twisted)
+    @test_throws "runs into a fillet" fillet(ef, "end|side:2", 2.0)
     # a rim along fillets of the edges up the sides (rounded first): the ball rolls over
     # their tubes too, round the corners; a square's by Pappus (the spandrel r²(1 - π/4) along
     # the straight runs, and swept round each corner at 2 - k r from its axis)

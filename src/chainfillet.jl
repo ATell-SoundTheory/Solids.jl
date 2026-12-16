@@ -273,9 +273,10 @@ function _crossparam(Ci::Contact3, s::Solid, x::Coedge, sp::_Spine)
     sp.closed ? sp.a + mod(t - sp.a, sp.b - sp.a) : t
 end
 
-# Round an open edge whose ends are on flat faces (a loft's edge from cap to cap): the tube
-# between both faces' contact curves, cut off by the end faces' planes, whose loops then run
-# round the tube's end (the short arc where its plane cuts the tube) instead of the corner.
+# Round an open edge whose ends are on one face each (a loft's edge from cap to cap, or along
+# a cap from corner to corner): the tube between both faces' contact curves, cut off by the
+# end faces, whose loops then run round the tube's end (the short arc where the face cuts the
+# tube) instead of the corner.
 function _openfillet(s::Solid, e::Coedge, r::Float64)
     scale = 1.0 + maximum(p -> maximum(abs, p), s.vertices; init = 0.0)
     tol = 1e-9 * scale
@@ -285,8 +286,8 @@ function _openfillet(s::Solid, e::Coedge, r::Float64)
     # at each end: the face there (flat) and the edges of f1 and f2 that end there
     function endof(v)
         fs = [f for f in s.faces if f !== f1 && f !== f2 && any(l -> any(x -> v in (x.a, x.b), l), f.loops)]
-        length(fs) == 1 && fs[1].surface isa PlaneSurface ||
-            throw(ArgumentError("can't round this edge: its ends must be on one flat face each"))
+        length(fs) == 1 || throw(ArgumentError("can't round this edge: its ends must be on one face each"))
+        fs[1].surface isa PipeSurface && throw(ArgumentError("can't round this edge where it runs into a fillet yet (round the edges round a corner as one smooth chain, e.g. a rim after the edges up the sides)"))
         at = [x for f in s.faces for l in f.loops for x in l if v in (x.a, x.b)]
         length(unique(x -> minmax(x.a, x.b) .* (x.k == 0 ? 1 : abs(x.k)), at)) == 3 ||
             throw(ArgumentError("can't round this edge: other edges end where it does"))
