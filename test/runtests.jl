@@ -833,7 +833,17 @@ end
     @test volume(fillet(vase, ["end|side:1", "end|side:2"], 0.2)) ≈ volume(top)
     both = fillet(top, "side:1|start", 0.3)
     @test isvalid(both) && count(f -> f.name == "fillet", both.faces) == 4 && volume(both) < volume(top)
-    @test_throws "not bevelled" chamfer(vase, "end|side:1", 0.2)
+    @test_throws "rims) can't be bevelled" chamfer(vase, "end|side:1", 0.2)
+    # chamfers along a loft's edges from cap to cap: a prism's exactly (its sides flat), a
+    # twisted loft's by one face; none where the faces meet smoothly
+    lp = loft([(sq(2), nothing), (sq(2), up(6))])
+    @test volume(setdiff(lp, box((1, 1, -1), (3, 3, 7)))) ≈ 96 - 6     # (rays through flat patches)
+    cp = chamfer(lp, "side:1|side:2", 0.5)
+    @test isvalid(cp) && volume(cp) ≈ 96 - 0.5^2 / 2 * 6 && count(f -> f.name == "chamfer", cp.faces) == 1
+    ct = chamfer(twisted, "side:1|side:2", 0.2)
+    @test isvalid(ct) && count(f -> f.name == "chamfer", ct.faces) == 1 && 0 < volume(twisted) - volume(ct) < 0.2^2 / 2 * 7
+    duct = loft([([circle2d((0, 0), 2)], nothing), (sq(2), up(4))])
+    @test_throws "almost smoothly" chamfer(duct, "side:1|side:2", 0.2)
     # hollow lofts: the sides moved in exactly (offset patches), the seams moved with them
     # where the patches meet smoothly; the vase's inside a solid of revolution (by its profile)
     pot2 = hollow(vase, 0.2; open = ["end"])

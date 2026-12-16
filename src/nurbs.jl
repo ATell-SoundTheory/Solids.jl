@@ -163,7 +163,9 @@ function _nnear(S::NurbsSurface, x::V3)
         du, dv = -(c * g1 - b * g2) / det, -(a * g2 - b * g1) / det
         u2 = clamp(u + du, -_NEXT, 1 + _NEXT)
         v2 = clamp(v + dv, -_NEXT, 1 + _NEXT)
-        done = abs(u2 - u) < 1e-15 && abs(v2 - v) < 1e-15
+        # (settled when the step is a rounding error in space: where a direction is badly
+        # conditioned, or the foot is held at the continuation's edge, the parameters jitter)
+        done = _norm(_add(_mul(Xu, u2 - u), _mul(Xv, v2 - v))) <= 1e-13 * (1 + _norm(X))
         u, v = u2, v2
         done && break
     end
@@ -183,7 +185,9 @@ function _nnewton(S::NurbsSurface, x::V3, u, v)
         du, dv = -(c * g1 - b * g2) / det, -(a * g2 - b * g1) / det
         u, v = u + du, v + dv
         (-_NEXT <= u <= 1 + _NEXT && -_NEXT <= v <= 1 + _NEXT) || return nothing
-        abs(du) < 1e-15 && abs(dv) < 1e-15 && return (u, v)
+        # (settled when the step is a rounding error in space: where a direction is badly
+        # conditioned the parameters jitter)
+        _norm(_add(_mul(Xu, du), _mul(Xv, dv))) <= 1e-13 * (1 + _norm(X)) && return (u, v)
     end
     nothing
 end
@@ -292,6 +296,9 @@ function _rayhits(S::_Patch, p::V3, d::V3)
     lo = ntuple(k -> minimum(q[k] for q in pts), 3)
     hi = ntuple(k -> maximum(q[k] for q in pts), 3)
     size = _norm(_sub(hi, lo))
+    # (padded: a flat patch's box has no thickness, through which no ray would pass)
+    m = 0.01 * size
+    lo, hi = _sub(lo, (m, m, m)), _add(hi, (m, m, m))
     s0, s1 = -Inf, Inf
     for k in 1:3
         if abs(d[k]) < 1e-300

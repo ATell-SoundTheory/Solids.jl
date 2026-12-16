@@ -99,6 +99,8 @@ facenames(body(m))             # "Base:+z", "Hole:side", "Boss:top", …
   (planes, cylinders, cones, spheres, tori: the rims of holes and bosses, turned parts); the
   fillet is the circle tangent to both faces' meridians. Outside edges are cut back and inside edges filled, by booleans with a prism
   along the edge or a revolved section; where fillets meet, the corner is their overlap.
+  Lofts' edges are rounded by a ball rolling along both faces (rims, and edges from cap to
+  cap), and their edges from cap to cap bevelled by a tool lofted along them.
 - **Shells**: `hollow(s, t; open = faces)` hollows a solid to walls of thickness `t`, open
   at the named faces: every face moves inward (planes along their normal, curved faces to
   another radius) and meets its neighbours in sharp edges. The edges must be lines, circles

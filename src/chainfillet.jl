@@ -31,6 +31,7 @@ _normal_at(c::CompositeSurface, p::V3) = _normal_at(_cpart(c, p), p)
 _nurbspoints(c::CompositeSurface, lo::V3, hi::V3) = reduce(vcat, [_nurbspoints(S, lo, hi) for S in c.parts]; init = V3[])
 _filletoffset(c::CompositeSurface, d) = CompositeSurface(Surface[_filletoffset(S, d) for S in c.parts])
 _inpatch(c::CompositeSurface, x::V3) = any(S -> _inpatch(S, x), c.parts)
+_gstep(c::CompositeSurface) = maximum(_gstep, c.parts)
 
 # the closed chain of edges through e that runs on smoothly in a loop of one of its faces
 # (coedges as that loop has them), and the face, or nothing
@@ -372,4 +373,68 @@ function _openfillet(s::Solid, e::Coedge, r::Float64)
     problems = check(out)
     isempty(problems) || throw(ArgumentError("can't round this edge: " * join(first(problems, 3), "; ")))
     out
+end
+
+# Bevel an open edge of a loft's faces (from cap to cap) by d along both faces: a tool lofted
+# through sections square to the edge (each the triangle of the points of both faces at
+# distance d from the edge and a point outside the corner), reaching past the edge's ends,
+# taken away. Its face through the sections' chords is the chamfer.
+function _loftchamfer(s::Solid, e::Coedge, d::Float64)
+    f1, f2, e = _edgefaces(s, e)
+    S1, S2 = f1.surface, f2.surface
+    K, s0, s1 = _curve(s, e)
+    pt(t) = _eval(K, t)
+    h = 1e-5 * (abs(s1 - s0) + 1)
+    tan(t) = _unit(_sub(pt(t + h), pt(t - h)))
+    speed = _norm(_sub(pt(s1), pt(s0))) / abs(s1 - s0) + 1e-300
+    L = sum(k -> _norm(_sub(pt(s0 + (s1 - s0) * k / 32), pt(s0 + (s1 - s0) * (k - 1) / 32))), 1:32)
+    ext = 2d / speed * sign(s1 - s0)
+    _, _, convex = _wedge(f1, f2, pt((s0 + s1) / 2), tan((s0 + s1) / 2))
+    convex || throw(ArgumentError("inside edges of lofted faces can't be bevelled yet"))
+    # the point of surface S in the plane square to the edge at E, at distance d from E
+    function onface(S, E, T, x)
+        for _ in 1:40
+            w = _sub(x, E)
+            F = (_sdist(S, x), _dot(w, T), _dot(w, w) - d^2)
+            abs(F[1]) + abs(F[2]) + abs(F[3]) / (2d) < 1e-12 * (1 + d) && return x
+            x = _sub(x, _solve3((_normal_at(S, x), T, _mul(w, 2.0)), F))
+        end
+        abs(_sdist(S, x)) < 1e-8 * (1 + d) || throw(ArgumentError("the chamfer is too large for this edge"))
+        x
+    end
+    # a section at t: its triangle's pieces and frame, and the chord's ends on the faces
+    function section(t)
+        E, T = pt(t), tan(t)
+        # (where the faces meet smoothly the chamfer would graze them)
+        _dot(_normal_at(S1, E), _normal_at(S2, E)) < cos(deg2rad(10)) ||
+            throw(ArgumentError("can't bevel an edge where its faces meet almost smoothly"))
+        u1, u2, _ = _wedge(f1, f2, E, T)
+        c1, c2 = onface(S1, E, T, _add(E, _mul(u1, d))), onface(S2, E, T, _add(E, _mul(u2, d)))
+        f1p, f2p = c1, c2
+        # (the chord reaching past both faces, so that the chamfer crosses them, and the
+        # tool's other faces outside the corner)
+        w = _unit(_sub(c1, c2))
+        c1, c2 = _add(c1, _mul(w, 0.5d)), _sub(c2, _mul(w, 0.5d))
+        # (outward: the faces' normals together, defined where they meet smoothly too)
+        o = _add(E, _mul(_unit(_add(_normal_at(S1, E), _normal_at(S2, E))), 2d))
+        x = _unit(_sub(c1, E))
+        y = _cross(T, x)
+        q(p) = (_dot(_sub(p, E), x), _dot(_sub(p, E), y))
+        a, b, c = q(c1), q(c2), q(o)
+        ([segment2d(a, b), segment2d(b, c), segment2d(c, a)], _framemotor(E, x, y)), (c1, c2, o), (f1p, f2p)
+    end
+    # as many sections as keep the tool's chamfer within 1e-5 d of the chords between them
+    local tool
+    for n in (8, 16, 32, 64)
+        ts = range(s0 - ext, s1 + ext; length = n + 1)
+        ss = [section(t) for t in ts]
+        # (guided at the triangles' corners: one face each side of the tool)
+        tool = loft([x[1] for x in ss]; guides = [[x[2][i] for x in ss] for i in 1:3])
+        m = ss[1][3]
+        k = findfirst(f -> all(p -> abs(_sdist(f.surface, p)) < 1e-9 * (1 + d), m), tool.faces)
+        k === nothing && break
+        mids = [section((ts[i] + ts[i+1]) / 2)[3] for i in 1:n]
+        maximum(abs(_sdist(tool.faces[k].surface, p)) for m2 in mids for p in m2) < 1e-5 * d && break
+    end
+    setdiff(s, _rename(tool, Dict(nm => "chamfer" for nm in facenames(tool))))
 end
