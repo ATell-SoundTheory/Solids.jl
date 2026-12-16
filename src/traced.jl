@@ -186,6 +186,12 @@ function _ontoboth(S1, S2, x, tol)
     nothing
 end
 
+# a patch's samples near the other surface (the meet passes within a sample's spacing of
+# some sample: no need to start from the far ones)
+_nearother(Nb, other, pts) = (g = _gstep(Nb); g > 0 ? filter(x -> abs(_sdist(other, x)) <= 2g, pts) : pts)
+_gstep(S::Union{NurbsSurface,NurbsOffset}) = S.gstep
+_gstep(S) = 0.0
+
 # whether a point is on a patch's part of its surface (patches are evaluated a little beyond
 # their edges, where they may fold)
 _inpatch(S::Surface, x::V3) = true
@@ -201,7 +207,7 @@ function _tracecurves(S1, S2, lo::V3, hi::V3, tol)
     # (on a fillet's tube the meet is near points of the tube: those, not a grid of the box)
     P = S1 isa PipeSurface ? S1 : S2 isa PipeSurface ? S2 : nothing
     Nb = S1 isa Union{NurbsSurface,NurbsOffset,CompositeSurface} ? S1 : S2 isa Union{NurbsSurface,NurbsOffset,CompositeSurface} ? S2 : nothing
-    starts = Nb !== nothing ? _nurbspoints(Nb, lo, hi) : P === nothing ? [_add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3]))) for k in 0:n, j in 0:n, i in 0:n] :
+    starts = Nb !== nothing ? _nearother(Nb, Nb === S1 ? S2 : S1, _nurbspoints(Nb, lo, hi)) : P === nothing ? [_add(lo, (i / n * (hi[1] - lo[1]), j / n * (hi[2] - lo[2]), k / n * (hi[3] - lo[3]))) for k in 0:n, j in 0:n, i in 0:n] :
              _tubepoints(P, lo, hi)     # (the grid in the order it always had: i slowest)
     for x in starts
         y = _ontoboth(S1, S2, x, 1e-12 * diag)
@@ -412,7 +418,7 @@ function _q0(g::_Tr2, t)
     S isa PlaneSurface && return _to2d(_frame(S), X)
     S isa SphereSurface && return _proj(S, X)
     S isa PipeSurface && return _pipe2d(S, X)
-    S isa NurbsSurface && return _nurbs2d(S, X)
+    S isa _Patch && return _nurbs2d(S, X)
     θ = _theta(S, X)
     base = _trbase(g, t)
     (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π), _vpar(S, X))
@@ -423,7 +429,7 @@ function _tmap(g::_Tr2, X::V3, base)
     S isa PlaneSurface && return _to2d(_frame(S), X)
     S isa SphereSurface && return _proj(S, X)
     S isa PipeSurface && return _pipe2d(S, X)
-    S isa NurbsSurface && return _nurbs2d(S, X)
+    S isa _Patch && return _nurbs2d(S, X)
     θ = _theta(S, X)
     (S.sense * _uscale(S) * (base + mod(θ - base + π, 2π) - π) + g.shift, _vpar(S, X))
 end

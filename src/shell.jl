@@ -6,7 +6,9 @@
 The solid `s` hollowed out to walls of thickness `t`, with the faces named in `open` left
 open (the hollow reaches through them). The inside is `s` with every face moved inward by
 `t` (planes along their normal; cylinders, cones, spheres and tori to a smaller or larger
-radius), meeting in sharp edges as the faces of `s` do; open faces are moved outward.
+radius; lofts' patches exactly, each point along the normal there), meeting in sharp edges
+as the faces of `s` do; open faces are moved outward. A loft's seams where its patches meet
+smoothly move with them; its other edges are found again between the moved faces.
 
 The inside must have the same faces and edges as `s`: the thickness must be less than the
 radii of rounded faces that it shrinks and less than half the width of slots. Edges where
@@ -61,8 +63,44 @@ function _inner(s::Solid, t::Float64, open)
             push!(get!(seams, v, Surface[]), PlaneSurface(_plane(_unit(C.n), C.c)))
         end
     end
+    curves = Vector{_Curve3}(copy(s.circles))
+    # (where each curve's edge runs on it)
+    spans = Dict{Int,Tuple{Float64,Float64}}()
+    for f in s.faces, l in f.loops, e in l
+        e.k != 0 && e.a != e.b || continue
+        t0 = _cangle(s.circles[abs(e.k)], s.vertices[e.a])
+        spans[abs(e.k)] = minmax(t0, t0 + sign(e.k) * _sweep(s, e))
+    end
+    for (c, ks) in cfaces
+        # (faces on one surface, like a sphere's halves, count once)
+        x = _cpoint(s.circles[c], 0.0)
+        S = Surface[]
+        for k in unique(ks)
+            any(T -> _samesurface(T, surfs[k], x, scale), S) || push!(S, surfs[k])
+        end
+        curves[c] = s.circles[c] isa Union{Circle3,Nurbs3} ? _offsetcurve(s.circles[c], S, scale; span = get(spans, c, nothing)) : _offsetcurve(s.circles[c], S, scale)
+    end
+    # straight edges by a loft's faces: curves where the moved faces meet (an edge along a
+    # twisted side doesn't stay straight)
+    loops = [[copy(l) for l in f.loops] for f in s.faces]
+    straight = Dict{Tuple{Int,Int},Vector{Int}}()
+    for (k, f) in enumerate(s.faces), l in f.loops, e in l
+        e.k == 0 && push!(get!(straight, minmax(e.a, e.b), Int[]), k)
+    end
+    for ((a, b), ks) in straight
+        any(k -> s.faces[k].surface isa NurbsSurface, ks) || continue
+        S = Surface[surfs[k] for k in unique(ks)]
+        C = _offsetcurve(_line3(s.vertices[a], s.vertices[b]), S, scale)
+        push!(curves, C)
+        ci = length(curves)
+        for ls in loops, l in ls, (i, e) in enumerate(l)
+            e.k == 0 && minmax(e.a, e.b) == (a, b) && (l[i] = Coedge(e.a, e.b, e.a == a ? ci : -ci))
+        end
+    end
     verts = copy(s.vertices)
     for (v, ks) in vfaces
+        y = _seamvertex(s, v, unique(ks), surfs, loops, curves, scale)
+        y === nothing || (verts[v] = y; continue)
         verts[v] = _meet([[surfs[k] for k in unique(ks)]; get(seams, v, Surface[])], s.vertices[v], scale)
     end
     # straight edges keep their direction (else the faces have passed each other)
@@ -71,17 +109,39 @@ function _inner(s::Solid, t::Float64, open)
         _dot(_sub(verts[e.b], verts[e.a]), _sub(s.vertices[e.b], s.vertices[e.a])) > 0 ||
             throw(ArgumentError("the walls are too thick for this body (its inside would turn inside out)"))
     end
-    curves = Vector{_Curve3}(copy(s.circles))
-    for (c, ks) in cfaces
-        # (faces on one surface, like a sphere's halves, count once)
-        x = _cpoint(s.circles[c], 0.0)
-        S = Surface[]
-        for k in unique(ks)
-            any(T -> _samesurface(T, surfs[k], x, scale), S) || push!(S, surfs[k])
+    Solid(verts, curves, [Face(surfs[k], loops[k], isempty(f.name) ? "inside" : "$(f.name):inside") for (k, f) in enumerate(s.faces)])
+end
+
+# A vertex where two of its faces are patches meeting smoothly (on a loft's seam): their
+# offsets touch there, so it is where the moved seam meets the other faces; else nothing.
+function _seamvertex(s::Solid, v, ks, surfs, loops, curves, scale)
+    x = s.vertices[v]
+    pk = [k for k in ks if s.faces[k].surface isa NurbsSurface]
+    length(pk) >= 2 || return nothing
+    ns = [_normal_at(s.faces[k].surface, x) for k in pk]
+    any(_norm(_cross(ns[i], ns[j])) < 1e-6 for i in eachindex(ns) for j in i+1:length(ns)) || return nothing
+    # the moved seam (an edge at v whose new curve is one), and the faces not along it
+    for ls in loops, l in ls, e in l
+        v in (e.a, e.b) && e.k != 0 && curves[abs(e.k)] isa OffsetCurve3 || continue
+        C = curves[abs(e.k)]
+        others = [surfs[k] for k in ks if !(s.faces[k].surface isa NurbsSurface && _norm(_cross(_normal_at(s.faces[k].surface, x), ns[1])) < 1e-6)]
+        isempty(others) && return nothing
+        f(t) = (y = _cpoint(C, t); sum(_sdist(S, y)^2 for S in others))
+        # along the seam from the old vertex's place: a scalar root (least squares) by secants
+        t = _cangle(C.C, x)
+        h = 1e-6 * (1 + abs(t))
+        for _ in 1:60
+            g(t) = (y = _cpoint(C, t); _sdist(others[1], y))
+            g0 = g(t)
+            abs(g0) < 1e-13 * scale && break
+            dg = (g(t + h) - g(t - h)) / 2h
+            abs(dg) > 1e-300 || break
+            t -= g0 / dg
         end
-        curves[c] = _offsetcurve(s.circles[c], S, scale)
+        y = _cpoint(C, t)
+        all(S -> abs(_sdist(S, y)) < 1e-8 * scale, others) && return y
     end
-    Solid(verts, curves, [Face(surfs[k], f.loops, isempty(f.name) ? "inside" : "$(f.name):inside") for (k, f) in enumerate(s.faces)])
+    nothing
 end
 
 # whether two surfaces are one (the same signed distance about x)
@@ -166,7 +226,36 @@ function _alongas(D::_Curve3, C::_Curve3, q, t)
     _dot(_ctan(D, _cangle(D, q)), t) >= 0 ? D : _reversed(D)
 end
 _ctan(C::_Curve3, s, h = 1e-5) = _sub(_cpoint(C, s + h), _cpoint(C, s - h))
-function _offsetcurve(C::_Curve3, surfs, scale)
+# the curve where the offset surfaces meet, traced through points of C moved onto them (in a
+# box about them), running as C does
+function _tracedoffset(C::_Curve3, surfs, scale; span = nothing)
+    length(surfs) == 2 || throw(ArgumentError("can't hollow this body: an edge isn't between two faces"))
+    closed, a, b = _crange(C)
+    span === nothing || ((a, b) = span)
+    pts = [_meet(surfs, _cpoint(C, t), scale) for t in range(a, b; length = 33)]
+    lo = (minimum(p[1] for p in pts), minimum(p[2] for p in pts), minimum(p[3] for p in pts))
+    hi = (maximum(p[1] for p in pts), maximum(p[2] for p in pts), maximum(p[3] for p in pts))
+    m = 0.05 * _norm(_sub(hi, lo)) + 1e-6 * scale
+    lo, hi = _sub(lo, (m, m, m)), _add(hi, (m, m, m))
+    q = pts[17]
+    cands = _tracedmeet(surfs[1], surfs[2], lo, hi, 1e-9 * scale)
+    k = findfirst(K -> _oncurve(K.C, q, 1e-6 * scale), cands)
+    k === nothing && throw(ArgumentError("can't hollow this body: an edge can't be found again inside"))
+    _alongas(cands[k].C, C, q, _ctan(C, (a + b) / 2))
+end
+# a loft's edge along it: where the moved patches meet, or where they meet smoothly (a seam),
+# the edge moved with them
+function _offsetcurve(C::Nurbs3, surfs, scale; span = nothing)
+    x = _cpoint(C, sum(_crange(C)[2:3]) / 2)
+    base = [S isa NurbsOffset ? S.S : S for S in surfs]
+    # (patches that are one smooth surface there count once)
+    length(surfs) == 1 && surfs[1] isa NurbsOffset && return OffsetCurve3(C, base[1], surfs[1].d)
+    if length(base) == 2 && all(S -> S isa NurbsSurface, base) && _norm(_cross(_normal_at(base[1], x), _normal_at(base[2], x))) < 1e-6
+        return OffsetCurve3(C, base[1], surfs[1].d)
+    end
+    _tracedoffset(C, surfs, scale; span)
+end
+function _offsetcurve(C::_Curve3, surfs, scale; span = nothing)
     C isa Circle3 || throw(ArgumentError("can't hollow bodies with edges of this kind"))
     e2 = _cross(C.n, C.e1)
     if !_isellipse(C)
@@ -174,8 +263,10 @@ function _offsetcurve(C::_Curve3, surfs, scale)
         c = _add(C.c, _mul(C.n, _dot(_sub(q, C.c), C.n)))
         r = _norm(_sub(q, c))
         q2 = _meet(surfs, _add(C.c, _mul(e2, C.r)), scale)
-        abs(_norm(_sub(q2, c)) - r) < 1e-7 * scale && abs(_dot(_sub(q2, c), C.n)) < 1e-7 * scale ||
-            throw(ArgumentError("can't hollow this body: a circular edge doesn't stay circular"))
+        circular = abs(_norm(_sub(q2, c)) - r) < 1e-7 * scale && abs(_dot(_sub(q2, c), C.n)) < 1e-7 * scale
+        # (a profile's arc on a loft's side, moved in with it, need not stay circular)
+        !circular && any(S -> S isa NurbsOffset, surfs) && return _tracedoffset(C, surfs, scale; span)
+        circular || throw(ArgumentError("can't hollow this body: a circular edge doesn't stay circular"))
         r > 1e-9 * scale || _thin()
         return Circle3(c, C.n, r, C.e1, r)
     end

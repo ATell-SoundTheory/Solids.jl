@@ -792,8 +792,8 @@ end
     tube = loft([([circle2d((0, 0), 20)], nothing, [[circle2d((0, 0), 10)]]), ([circle2d((0, 0), 20)], up(40), [[circle2d((0, 0), 10)]])])
     @test isvalid(tube) && volume(tube) ≈ π * 300 * 40 && count(f -> startswith(f.name, "hole1:side"), tube.faces) == 2
     cwsq(a) = reverse([segment2d(p.b, p.a) for p in sq(a)])
-    hollow = loft([(sq(20), nothing, [[circle2d((0, 0), 8)]]), ([circle2d((0, 0), 22)], up(40), [cwsq(6)])])
-    @test isvalid(hollow) && volume(hollow) ≈ volume(loft([(sq(20), nothing), ([circle2d((0, 0), 22)], up(40))])) - volume(loft([([circle2d((0, 0), 8)], nothing), (sq(6), up(40))]))
+    holed = loft([(sq(20), nothing, [[circle2d((0, 0), 8)]]), ([circle2d((0, 0), 22)], up(40), [cwsq(6)])])
+    @test isvalid(holed) && volume(holed) ≈ volume(loft([(sq(20), nothing), ([circle2d((0, 0), 22)], up(40))])) - volume(loft([([circle2d((0, 0), 8)], nothing), (sq(6), up(40))]))
     @test_throws "same number of holes" loft([(sq(20), nothing, [[circle2d((0, 0), 8)]]), (sq(20), up(40))])
     # rails: one scales whole sections (a solid of revolution with the rail as its outline)
     rail = [(:arc, (-10.0, 0.0, 15.0), (0.0, -1.0, 0.0), (10.0, 0.0, 0.0), acos(0.28))]
@@ -834,6 +834,24 @@ end
     both = fillet(top, "side:1|start", 0.3)
     @test isvalid(both) && count(f -> f.name == "fillet", both.faces) == 4 && volume(both) < volume(top)
     @test_throws "not bevelled" chamfer(vase, "end|side:1", 0.2)
+    # hollow lofts: the sides moved in exactly (offset patches), the seams moved with them
+    # where the patches meet smoothly; the vase's inside a solid of revolution (by its profile)
+    pot2 = hollow(vase, 0.2; open = ["end"])
+    rz(z) = 2 + 0.5z - 0.06z^2
+    rzp(z) = 0.5 - 0.12z
+    Rin(z) = rz(z) - 0.2 / sqrt(1 + rzp(z)^2)
+    Zin(z) = z + 0.2rzp(z) / sqrt(1 + rzp(z)^2)
+    Vin = sum(begin
+        a, b = Zin(z), Zin(z + 0.0005)
+        lo, hi = max(min(a, b), 0.2), min(max(a, b), 10.0)
+        hi > lo ? π * Rin(z + 0.00025)^2 * (hi - lo) : 0.0
+    end for z in range(-1.0, 11.0; length = 24001)[1:end-1])
+    @test isvalid(pot2) && isapprox(volume(pot2), volume(vase) - Vin; rtol = 1e-6)
+    tw = hollow(twisted, 0.2; open = ["end"])
+    pts, tris = triangulate(tw; n = 256)
+    @test isvalid(tw) && isapprox(volume(tw), sum(Solids._dot(pts[i], Solids._cross(pts[j], pts[k])) for (i, j, k) in tris) / 6; rtol = 2e-3)
+    st = sprint(io -> write_step(io, ["p" => pot2]))
+    @test occursin("B_SPLINE_SURFACE_WITH_KNOTS('',3,3", st) && !occursin("OFFSET_SURFACE", st)
     S = first(f.surface for f in vase.faces if f.surface isa NurbsSurface)
     @test maximum(abs(Solids._sdist(S, (3cos(t), 3sin(t), 5.0))) for t in range(0.1, π - 0.1; length = 9)) < 1e-12
     # four mixed sections: the edges along the loft are curves (shared by the patches)

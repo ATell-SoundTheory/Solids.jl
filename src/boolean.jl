@@ -39,6 +39,10 @@ function _FaceData(s::Solid, f::Face)
     pts = [p for l in f.loops for e in l for p in _samples(s, e, 32)]
     # (a NURBS patch may bulge beyond its edges, but stays within its control points' hull)
     f.surface isa NurbsSurface && append!(pts, vec(f.surface.P))
+    if f.surface isa NurbsOffset        # (within the base's hull, moved by up to d)
+        a = abs(f.surface.d)
+        append!(pts, [_add(q, (x, y, z)) for q in vec(f.surface.S.P) for x in (-a, a) for y in (-a, a) for z in (-a, a)])
+    end
     # (a tube's face bulges beyond its edges by up to its radius)
     m = f.surface isa _RevSurface ? 0.01 * _uscale(f.surface) : f.surface isa PipeSurface ? f.surface.r : 0.0
     ur = f.surface isa _RevSurface ? extrema(p.a[1] for l in l2 for p in l) : (0.0, 0.0)
@@ -87,7 +91,7 @@ function _locate3(fd::_FaceData, p::V3, tol)
     fd.surface isa PlaneSurface && return _locate(_to2d(_frame(fd.surface), p), fd.loops2, tol)
     fd.surface isa SphereSurface && return _locate(_proj(fd.surface, p), fd.loops2, tol)
     fd.surface isa PipeSurface && return _locate(_pipe2d(fd.surface, p), fd.loops2, tol)
-    fd.surface isa NurbsSurface && return _locate(_nurbs2d(fd.surface, p), fd.loops2, tol)
+    fd.surface isa _Patch && return _locate(_nurbs2d(fd.surface, p), fd.loops2, tol)
     best = :outside
     for q in _images(fd, p, tol)
         l = _locate(q, fd.loops2, tol)
@@ -273,7 +277,7 @@ function _hits(fd::_FaceData, K, tol)
         push!(ts, _par(K, _lift(fd, x)))
     end
     # an open curve may end inside the face (a traced one where it leaves the box of both faces)
-    K isa _TrK && K.C isa Union{Traced3,Nurbs3} && !_periodic(K) && append!(ts, minmax(_crange(K.C)[2:3]...))
+    K isa _TrK && K.C isa Union{Traced3,Nurbs3,OffsetCurve3} && !_periodic(K) && append!(ts, minmax(_crange(K.C)[2:3]...))
     keep(a, b) = _locate3(fd, _eval(K, (a + b) / 2), tol) != :outside
     if _periodic(K)
         ts = sort!(unique!(map(t -> mod(t, 2π), ts)))
@@ -393,7 +397,7 @@ function _curve(s::Solid, e::Coedge)
     a, b = s.vertices[e.a], s.vertices[e.b]
     e.k == 0 && return (_Line(a, _unit(_sub(b, a))), 0.0, _norm(_sub(b, a)))
     C = _circle(s, e)
-    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : C isa Union{Traced3,Contact3,Nurbs3} ? _TrK(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
+    K = C isa Quartic3 ? _Quart(_oriented(s, e)) : C isa Union{Traced3,Contact3,Nurbs3,OffsetCurve3} ? _TrK(_oriented(s, e)) : _Circ(_withnormal(C, _arcnormal(s, e)))
     θ = _par(K, a)
     (K, θ, θ + _sweep(s, e))
 end
@@ -553,7 +557,7 @@ function _lift(fd::_FaceData, p::Piece)
         return (a, b, C)
     end
     # straight on a patch: a loft's ruling or straight edge
-    S isa NurbsSurface && return (a, b, nothing)
+    S isa _Patch && return (a, b, nothing)
     if S isa PipeSurface   # straight on a tube: a cross section (u constant)
         _, tn, d1, b1 = _pframe(S, p.a[1] / S.ρ)
         n = _unit(_matv(S.Q, _cross(d1, b1)))

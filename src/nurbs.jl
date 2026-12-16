@@ -71,6 +71,14 @@ struct NurbsSurface <: Surface
     gstep::Float64                                       # the largest distance between neighbouring samples
     last::Base.RefValue{Tuple{V3,Float64,Float64}}      # the last point located
 end
+# (a patch's offset, see below)
+struct NurbsOffset <: Surface
+    S::NurbsSurface
+    d::Float64
+    grid::Vector{Tuple{Float64,Float64,V3}}
+    gstep::Float64
+end
+const _Patch = Union{NurbsSurface,NurbsOffset}
 const _NEXT = 0.25        # how far beyond [0, 1] the patch is continued
 function NurbsSurface(pu, pv, U, V, P, W; sense = 1)
     S0 = NurbsSurface(pu, pv, Float64.(U), Float64.(V), P, Float64.(W), sense, 1.0, 1.0, Tuple{Float64,Float64,V3}[], 0.0, Ref(((Inf, Inf, Inf), 0.0, 0.0)))
@@ -110,6 +118,14 @@ _npoint(S::NurbsSurface, u, v) = _nders(S, u, v)[1]
 function _nnear(S::NurbsSurface, x::V3)
     lx, lu, lv = S.last[]
     lx == x && return lu, lv
+    # (from the last point found, if x is next to it: tracing asks for points in a row)
+    if _norm(_sub(x, lx)) < S.gstep
+        r = _nnewton(S, x, lu, lv)
+        if r !== nothing
+            S.last[] = (x, r[1], r[2])
+            return r
+        end
+    end
     k = argmin(k -> (q = S.grid[k][3]; (q[1] - x[1])^2 + (q[2] - x[2])^2 + (q[3] - x[3])^2), eachindex(S.grid))
     u, v = S.grid[k][1], S.grid[k][2]
     for _ in 1:40
@@ -129,6 +145,23 @@ function _nnear(S::NurbsSurface, x::V3)
     S.last[] = (x, u, v)
     u, v
 end
+# Newton on the foot conditions from (u, v): the parameters if it settles there (inside the
+# patch's continuation), else nothing
+function _nnewton(S::NurbsSurface, x::V3, u, v)
+    for _ in 1:12
+        X, Xu, Xv = _nders(S, u, v)
+        d = _sub(X, x)
+        a, b, c = _dot(Xu, Xu), _dot(Xu, Xv), _dot(Xv, Xv)
+        g1, g2 = _dot(d, Xu), _dot(d, Xv)
+        det = a * c - b^2
+        det > 0 || return nothing
+        du, dv = -(c * g1 - b * g2) / det, -(a * g2 - b * g1) / det
+        u, v = u + du, v + dv
+        (-_NEXT <= u <= 1 + _NEXT && -_NEXT <= v <= 1 + _NEXT) || return nothing
+        abs(du) < 1e-15 && abs(dv) < 1e-15 && return (u, v)
+    end
+    nothing
+end
 function _sdist(S::NurbsSurface, p::V3)
     u, v = _nnear(S, p)
     X, Xu, Xv = _nders(S, u, v)
@@ -139,15 +172,15 @@ function _normal_at(S::NurbsSurface, p::V3)
     _, Xu, Xv = _nders(S, u, v)
     _mul(_unit(_cross(Xu, Xv)), S.sense)
 end
-_nurbs2d(S::NurbsSurface, p::V3) = ((u, v) = _nnear(S, p); (S.su * u, S.sv * v))
-_to3d(S::NurbsSurface, q::V2) = _npoint(S, q[1] / S.su, q[2] / S.sv)
-function _dmap(S::NurbsSurface, X, Xd)
+_nurbs2d(S::_Patch, p::V3) = ((u, v) = _nnear(S, p); (_su(S) * u, _sv(S) * v))
+_to3d(S::_Patch, q::V2) = _npoint(S, q[1] / _su(S), q[2] / _sv(S))
+function _dmap(S::_Patch, X, Xd)
     u, v = _nnear(S, X)
     _, Xu, Xv = _nders(S, u, v)
     a, b, c = _dot(Xu, Xu), _dot(Xu, Xv), _dot(Xv, Xv)
     g1, g2 = _dot(Xd, Xu), _dot(Xd, Xv)
     det = a * c - b^2
-    (S.su * (c * g1 - b * g2) / det, S.sv * (a * g2 - b * g1) / det)
+    (_su(S) * (c * g1 - b * g2) / det, _sv(S) * (a * g2 - b * g1) / det)
 end
 
 _flip(S::NurbsSurface) = NurbsSurface(S.pu, S.pv, S.U, S.V, S.P, S.W, -S.sense, S.su, S.sv, S.grid, S.gstep, Ref(((Inf, Inf, Inf), 0.0, 0.0)))
@@ -161,7 +194,7 @@ _meet(B::Surface, A::NurbsSurface, tol) = _unsupported("a NURBS surface")
 _meet(A::NurbsSurface, B::NurbsSurface, tol) = _coincident(A, B, tol) === nothing ? _unsupported("a NURBS surface") : :coincident
 _meet(A::NurbsSurface, B::PipeSurface, tol) = _unsupported("a NURBS surface")
 _meet(B::PipeSurface, A::NurbsSurface, tol) = _unsupported("a NURBS surface")
-_offset(S::NurbsSurface, d) = throw(ArgumentError("can't hollow bodies with lofted faces yet"))
+_offset(S::NurbsSurface, d) = NurbsOffset(S, d)
 
 # points of the patch within a box (seeds for tracing its meets): within the samples'
 # spacing of it, however thin the box
@@ -170,20 +203,58 @@ function _nurbspoints(S::NurbsSurface, lo::V3, hi::V3)
     [q for (_, _, q) in S.grid if all(j -> lo[j] - m <= q[j] <= hi[j] + m, 1:3)]
 end
 
-# A patch moved by d against its outward normal (into the solid), implicitly: the signed
-# distance and the normal through the nearest point of the patch. Enough for a fillet's spine
-# (where two faces' offsets meet) and its contact curves, not a face's surface.
-struct NurbsOffset <: Surface
-    S::NurbsSurface
-    d::Float64
+# A patch moved by d against its outward normal (into the solid): each point moved along
+# the patch's normal there (an exact offset; for a wall thinner than the patch's radii of
+# curvature its normal lines are the patch's, and its parameters those of the patch's
+# nearest point). Hollow lofts' insides, and fillets' spines between lofts' faces.
+function NurbsOffset(S::NurbsSurface, d::Real)
+    O = NurbsOffset(S, Float64(d), Tuple{Float64,Float64,V3}[], 0.0)
+    grid = [(u, v, _npoint(O, u, v)) for (u, v, _) in S.grid]
+    NurbsOffset(S, Float64(d), grid, S.gstep + 2abs(d))
 end
 _sdist(O::NurbsOffset, p::V3) = _sdist(O.S, p) + O.d
 _normal_at(O::NurbsOffset, p::V3) = _normal_at(O.S, p)
 _nnear(O::NurbsOffset, p::V3) = _nnear(O.S, p)
-function _nurbspoints(O::NurbsOffset, lo::V3, hi::V3)
-    a = abs(O.d)
-    [_sub(q, _mul(_normal_at(O.S, q), O.d)) for q in _nurbspoints(O.S, _sub(lo, (a, a, a)), _add(hi, (a, a, a)))]
+# the patch's outward unit normal at (u, v)
+_nnormal(S::NurbsSurface, u, v) = ((_, Xu, Xv) = _nders(S, u, v); _mul(_unit(_cross(Xu, Xv)), S.sense))
+_npoint(O::NurbsOffset, u, v) = _sub(_npoint(O.S, u, v), _mul(_nnormal(O.S, u, v), O.d))
+function _nders(O::NurbsOffset, u, v)
+    X, Xu, Xv = _nders(O.S, u, v)
+    n = _mul(_unit(_cross(Xu, Xv)), O.S.sense)
+    h = 1e-6
+    nu = _mul(_sub(_nnormal(O.S, u + h, v), _nnormal(O.S, u - h, v)), 1 / 2h)
+    nv = _mul(_sub(_nnormal(O.S, u, v + h), _nnormal(O.S, u, v - h)), 1 / 2h)
+    _sub(X, _mul(n, O.d)), _sub(Xu, _mul(nu, O.d)), _sub(Xv, _mul(nv, O.d))
 end
+function _nurbspoints(O::NurbsOffset, lo::V3, hi::V3)
+    m = 0.05 * _norm(_sub(hi, lo)) + O.gstep
+    [q for (_, _, q) in O.grid if all(j -> lo[j] - m <= q[j] <= hi[j] + m, 1:3)]
+end
+_sense(S::NurbsSurface) = S.sense
+_sense(O::NurbsOffset) = O.S.sense
+_su(S::NurbsSurface) = S.su
+_su(O::NurbsOffset) = O.S.su
+_sv(S::NurbsSurface) = S.sv
+_sv(O::NurbsOffset) = O.S.sv
+_base(S::NurbsSurface) = S
+_base(O::NurbsOffset) = O.S
+_flip(O::NurbsOffset) = NurbsOffset(_flip(O.S), -O.d)
+_transform(O::NurbsOffset, M::PGA.Motor) = NurbsOffset(_transform(O.S, M), O.d)
+_reflect(O::NurbsOffset, pl::PGA.Plane) = NurbsOffset(_reflect(O.S, pl), O.d)
+function _coincident(A::NurbsOffset, B::NurbsOffset, tol)
+    c = _coincident(A.S, B.S, tol)
+    c === :same && A.d == B.d && return :same
+    c === :opposite && A.d == -B.d && return :opposite
+    nothing
+end
+_offset(O::NurbsOffset, d) = NurbsOffset(O.S, O.d + d)
+_meet(A::NurbsOffset, B::Surface, tol) = _unsupported("an offset NURBS surface")
+_meet(B::Surface, A::NurbsOffset, tol) = _unsupported("an offset NURBS surface")
+_meet(A::NurbsOffset, B::NurbsOffset, tol) = _coincident(A, B, tol) === nothing ? _unsupported("an offset NURBS surface") : :coincident
+_meet(A::NurbsOffset, B::NurbsSurface, tol) = _unsupported("an offset NURBS surface")
+_meet(A::NurbsSurface, B::NurbsOffset, tol) = _unsupported("an offset NURBS surface")
+_meet(A::NurbsOffset, B::PipeSurface, tol) = _unsupported("an offset NURBS surface")
+_meet(A::PipeSurface, B::NurbsOffset, tol) = _unsupported("an offset NURBS surface")
 # offsets as fillets need them: exact where the kernel has them, implicit for patches
 _filletoffset(S::Surface, d) = _offset(S, d)
 _filletoffset(S::NurbsSurface, d) = NurbsOffset(S, d)
@@ -191,8 +262,8 @@ _inpatch(S::Union{NurbsSurface,NurbsOffset}, x::V3) = all(t -> -0.1 <= t <= 1.1,
 
 # where the ray p + s d meets the patch: sign changes of the distance, sampled finely within
 # the patch's box, kept where the point is on the patch
-function _rayhits(S::NurbsSurface, p::V3, d::V3)
-    pts = [q for (_, _, q) in S.grid]
+function _rayhits(S::_Patch, p::V3, d::V3)
+    pts = [q for (_, _, q) in S.grid]     # (an offset's grid: its own points)
     lo = ntuple(k -> minimum(q[k] for q in pts), 3)
     hi = ntuple(k -> maximum(q[k] for q in pts), 3)
     size = _norm(_sub(hi, lo))
@@ -239,9 +310,9 @@ function _cpointd(C::Circle3, θ)
     e1, e2 = _circleframe(C)
     _cpoint(C, θ), _add(_mul(e1, -C.r * sin(θ)), _mul(e2, C.r2 * cos(θ)))
 end
-_crossing(S::NurbsSurface, C::Circle3) = (n = _unit(C.n); p -> _dot(_sub(p, C.c), n))
+_crossing(S::_Patch, C::Circle3) = (n = _unit(C.n); p -> _dot(_sub(p, C.c), n))
 
-function _loops2d(s::Solid, f::Face, S::NurbsSurface)
+function _loops2d(s::Solid, f::Face, S::_Patch)
     [map(l) do e
         pa, pb = s.vertices[e.a], s.vertices[e.b]
         e.k == 0 && return _seg(_nurbs2d(S, pa), _nurbs2d(S, pb))      # (a loft's rulings and straight edges)
@@ -251,32 +322,32 @@ function _loops2d(s::Solid, f::Face, S::NurbsSurface)
     end for l in f.loops]
 end
 # the point and the domain's X_U × X_V at (U, V) for all V, at U
-_njacat(S::NurbsSurface, U) = V -> begin
-    X, Xu, Xv = _nders(S, U / S.su, V / S.sv)
-    X, _mul(_cross(Xu, Xv), 1 / (S.su * S.sv))
+_njacat(S::_Patch, U) = V -> begin
+    X, Xu, Xv = _nders(S, U / _su(S), V / _sv(S))
+    X, _mul(_cross(Xu, Xv), 1 / (_su(S) * _sv(S)))
 end
-function _nurbssign(S::NurbsSurface, lps)
+function _nurbssign(S::_Patch, lps)
     q = first(first(lps)).a
     c = reduce((a, b) -> _add(a, b), (p.a for l in lps for p in l))
     m = _mul(c, 1 / sum(length, lps))                   # (inside the loop, roughly)
     x, n = _njacat(S, m[1])(m[2])
     _dot(n, _normal_at(S, x)) > 0 ? 1.0 : -1.0
 end
-_facearea(s::Solid, f::Face, S::NurbsSurface) = (lps = _loops2d(s, f); _nurbssign(S, lps) * _pipegreen(U -> (J = _njacat(S, U); V -> _norm(J(V)[2])), lps))
-function _facevolume(s::Solid, f::Face, S::NurbsSurface)
+_facearea(s::Solid, f::Face, S::_Patch) = (lps = _loops2d(s, f); _nurbssign(S, lps) * _pipegreen(U -> (J = _njacat(S, U); V -> _norm(J(V)[2])), lps))
+function _facevolume(s::Solid, f::Face, S::_Patch)
     lps = _loops2d(s, f)
     σ = _nurbssign(S, lps)
     σ * _pipegreen(U -> (J = _njacat(S, U); V -> (xn = J(V); σ * _dot(xn[1], xn[2]))), lps) / 3
 end
-function _mesh!(tris, ix, s::Solid, f::Face, S::NurbsSurface, lps, n)
+function _mesh!(tris, ix, s::Solid, f::Face, S::_Patch, lps, n)
     m = n isa _Res ? n.n : n
     du, dv = _nsteps(S, lps, n)
-    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), min(du, S.su / max(8, m ÷ 2)), min(dv, S.sv / max(2, m ÷ 8)), _nurbssign(S, lps) < 0)
+    _stripmesh!(tris, ix, lps, (u, v) -> _to3d(S, (u, v)), min(du, _su(S) / max(8, m ÷ 2)), min(dv, _sv(S) / max(2, m ÷ 8)), _nurbssign(S, lps) < 0)
 end
 # Mesh steps in the domain along u and v: turning at most 2π/n per step (as arcs do), and with
 # chords within the tolerance, by the patch's curvature across each direction (sampled over the
 # face's part of the domain).
-function _nsteps(S::NurbsSurface, lps, n)
+function _nsteps(S::_Patch, lps, n)
     m = n isa _Res ? n.n : n
     tol = n isa _Res ? n.tol : 0.0
     qs = [_at(p, t) for l in lps for p in l for t in (0.0, 0.5)]
@@ -363,7 +434,7 @@ function _circleid!(cs::AbstractVector, C::Nurbs3, tol)
     length(cs)
 end
 # on a patch, such an edge is a line of constant u: what crosses it is u
-function _crossing(S::NurbsSurface, C::Nurbs3)
+function _crossing(S::_Patch, C::Nurbs3)
     u0 = round(_nnear(S, _cpoint(C, C.dir * 3.0))[1])
     p -> _nnear(S, p)[1] - u0
 end
@@ -376,3 +447,50 @@ function _crossing(S::Surface, C::Nurbs3)
         _dot(_sub(p, q), _cross(_normal_at(S, q), d))
     end
 end
+
+# A curve on a patch moved by d against the patch's normal: a seam between two patches
+# meeting smoothly (a loft's edge along it), offset as the patches are. (Their offsets meet
+# tangentially there, where tracing their meet can't.)
+struct OffsetCurve3 <: _Curve3
+    C::_Curve3
+    S::NurbsSurface
+    d::Float64
+end
+_isellipse(::OffsetCurve3) = false
+_reversed(C::OffsetCurve3) = OffsetCurve3(_reversed(C.C), C.S, C.d)
+_movecurve(C::OffsetCurve3, P, D, flip::Bool) = OffsetCurve3(_movecurve(C.C, P, D, flip), _movenurbs(C.S, P, flip), C.d)
+_crange(C::OffsetCurve3) = _crange(C.C)
+_cpoint(C::OffsetCurve3, s) = (x = _cpoint(C.C, s); _sub(x, _mul(_normal_at(C.S, x), C.d)))
+function _cpointd(C::OffsetCurve3, s)
+    h = 1e-4
+    p1, m1, p2, m2 = _cpoint(C, s + h), _cpoint(C, s - h), _cpoint(C, s + 2h), _cpoint(C, s - 2h)
+    _cpoint(C, s), _mul(_sub(_mul(_sub(p1, m1), 8.0), _sub(p2, m2)), 1 / 12h)
+end
+_cangle(C::OffsetCurve3, p::V3) = _cangle(C.C, _add(p, _mul(_normal_at(C.S, p), C.d)))
+_oncurve(C::OffsetCurve3, p::V3, tol) = _norm(_sub(_cpoint(C, _cangle(C, p)), p)) <= tol
+function _circleid!(cs::AbstractVector, C::OffsetCurve3, tol)
+    closed, a, b = _crange(C)
+    ts = [a + (b - a) * f for f in (0.3, 0.5, 0.7)]
+    for (k, D) in enumerate(cs)
+        D isa OffsetCurve3 && all(t -> _oncurve(D, _cpoint(C, t), tol), ts) || continue
+        x = _cpoint(C, ts[2])
+        same = _dot(_cpointd(C, ts[2])[2], _cpointd(D, _cangle(D, x))[2]) > 0
+        return same ? k : -k
+    end
+    push!(cs, C)
+    length(cs)
+end
+# on a patch, such a seam is a line of constant u (as its base curve is on the base patch)
+function _crossing(S::_Patch, C::OffsetCurve3)
+    closed, a, b = _crange(C)
+    u0 = round(_nnear(S, _cpoint(C, (a + b) / 2))[1])
+    p -> _nnear(S, p)[1] - u0
+end
+function _crossing(S::Surface, C::OffsetCurve3)
+    p -> begin
+        q, d = _cpointd(C, _cangle(C, p))
+        _dot(_sub(p, q), _cross(_normal_at(S, q), d))
+    end
+end
+# a straight segment as a curve (for offsetting a loft's straight seams)
+_line3(a::V3, b::V3) = Nurbs3(1, [0.0, 0.0, 1.0, 1.0], [a, b], [1.0, 1.0], 1)

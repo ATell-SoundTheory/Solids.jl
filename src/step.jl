@@ -53,6 +53,35 @@ function _stepsurface!(w, S::PlaneSurface)
     o, u, _ = _frame(S.plane)
     _ent!(w, "PLANE('',$(_sax!(w, o, _normal(S.plane), u)))"), true
 end
+# A patch's offset: a bicubic B-spline through its points on a grid (its basis's domain and
+# a little beyond), fine enough to be within 1e-7 of the model's size. (An OFFSET_SURFACE
+# would be exact, but readers want a basis at least C¹ in its parameters, and a loft's
+# patches are only G¹ where their arcs' spans meet.) Its normal is the patch's.
+function _stepsurface!(w, O::NurbsOffset)
+    u0, u1, v0, v1 = -0.02, 1.02, -0.02, 1.02
+    scale = 1.0 + maximum(q -> _norm(q[3]), O.grid)
+    local rows, Uu, Uv
+    for (nu, nv) in ((24, 12), (48, 24), (96, 48), (192, 96))
+        us, vs = range(u0, u1; length = nu), range(v0, v1; length = nv)
+        G = [_npoint(O, u, v) for u in us, v in vs]
+        Uu, Pu = _interpgrid(nu)
+        Uv, Pv = _interpgrid(nv)
+        C = [Pu * [G[i, j][k] for i in 1:nu, j in 1:nv] * Pv' for k in 1:3]
+        cp(i, j) = (C[1][i, j], C[2][i, j], C[3][i, j])
+        function ev(a, b)
+            su, sv = _bspan(Uu, 3, a, nu - 1), _bspan(Uv, 3, b, nv - 1)
+            Nu, Nv = _bbasis(Uu, 3, su, a), _bbasis(Uv, 3, sv, b)
+            reduce(_add, (_mul(cp(su - 4 + i, sv - 4 + j), Nu[i] * Nv[j]) for i in 1:4, j in 1:4))
+        end
+        err = maximum(_norm(_sub(ev((i - 0.5) / (nu - 1), (j - 0.5) / (nv - 1)), _npoint(O, u0 + (u1 - u0) * (i - 0.5) / (nu - 1), v0 + (v1 - v0) * (j - 0.5) / (nv - 1))))
+                      for i in 1:3:nu-1, j in 1:3:nv-1)
+        rows = [_slist([_spt!(w, cp(i, j)) for j in 1:nv]) for i in 1:nu]
+        err < 1e-7 * scale && break
+    end
+    mult(U, ks) = [count(==(k), U) for k in ks]
+    ku, kv = unique(Uu), unique(Uv)
+    _ent!(w, "B_SPLINE_SURFACE_WITH_KNOTS('',3,3,$(_slist(rows)),.UNSPECIFIED.,.F.,.F.,.F.,$(_slist(mult(Uu, ku))),$(_slist(mult(Uv, kv))),$(_slist(_sreal.(ku))),$(_slist(_sreal.(kv))),.UNSPECIFIED.)"), O.S.sense > 0
+end
 # a NURBS patch as it is (S_u × S_v outward with sense +1)
 function _stepsurface!(w, S::NurbsSurface)
     rows = [_slist([_spt!(w, S.P[i, j]) for j in axes(S.P, 2)]) for i in axes(S.P, 1)]
