@@ -7,8 +7,17 @@
 struct CompositeSurface <: Surface
     parts::Vector{Surface}
     last::Base.RefValue{Int}                 # the part found last (tried first)
+    boxes::Vector{Tuple{V3,V3}}              # around the tubes among the parts (others: all)
 end
-CompositeSurface(parts::Vector{Surface}) = CompositeSurface(parts, Ref(1))
+function CompositeSurface(parts::Vector{Surface})
+    boxes = map(parts) do S
+        S isa PipeSurface || return ((-Inf, -Inf, -Inf), (Inf, Inf, Inf))
+        ps = [_pworld(S, x) for x in S.sp.ps]
+        m = S.r + 2S.sp.step
+        (ntuple(k -> minimum(p -> p[k], ps) - m, 3), ntuple(k -> maximum(p -> p[k], ps) + m, 3))
+    end
+    CompositeSurface(parts, Ref(1), boxes)
+end
 # whether the nearest point of a part is on it (not beyond its edges)
 _onpart(S::NurbsSurface, p::V3) = all(t -> -1e-9 <= t <= 1 + 1e-9, _nnear(S, p)[1:2])
 _onpart(O::NurbsOffset, p::V3) = _onpart(O.S, p)
@@ -16,10 +25,35 @@ _onpart(S::Surface, p::V3) = false
 _partdist(S::NurbsSurface, p::V3) = ((u, v) = _nnear(S, p); _norm(_sub(p, _npoint(S, u, v))) + max(0.0, -u, u - 1, -v, v - 1) * (S.su + S.sv))
 _partdist(O::NurbsOffset, p::V3) = _partdist(O.S, p)
 _partdist(S::Surface, p::V3) = abs(_sdist(S, p))
+# a fillet's tube: its band (from contact 1 at angle 0 to contact 2), along its spine
+function _tubeout(P::PipeSurface, p::V3)
+    x = _plocal(P, p)
+    t = _spnear(P.sp, x)
+    c, tn, d1, b1 = _pframe(P, t)
+    w = _sub(x, c)
+    φ, φ2 = atan(_dot(w, b1), _dot(w, d1)), _pangle(P, t)
+    lo, hi = min(0.0, φ2), max(0.0, φ2)
+    # (beyond the band's sides by arc length, beyond an open spine's ends by distance)
+    P.r * max(0.0, lo - φ, φ - hi) + (P.sp.closed ? 0.0 : abs(_dot(w, tn)))
+end
+_onpart(P::PipeSurface, p::V3) = _tubeout(P, p) <= 1e-9 * (1 + P.r)
+_partdist(P::PipeSurface, p::V3) = abs(_sdist(P, p)) + _tubeout(P, p)
 function _cpart(c::CompositeSurface, p::V3)
-    _onpart(c.parts[c.last[]], p) && return c.parts[c.last[]]
-    best, bd = 1, Inf
+    # (a fillet's tube first: the patches it was cut into still reach under it)
     for (k, S) in enumerate(c.parts)
+        S isa PipeSurface || continue
+        lo, hi = c.boxes[k]
+        all(j -> lo[j] <= p[j] <= hi[j], 1:3) && _onpart(S, p) && (c.last[] = k; return S)
+    end
+    tubes = any(S -> S isa PipeSurface, c.parts)
+    # (the part found last, if the point is on it; patches cut by tubes reach beyond their
+    # faces, so then the nearest)
+    !tubes && _onpart(c.parts[c.last[]], p) && return c.parts[c.last[]]
+    best, bd = 1, Inf
+    # (outside every tube's band: one of the patches)
+    patches = any(S -> !(S isa PipeSurface), c.parts)
+    for (k, S) in enumerate(c.parts)
+        patches && S isa PipeSurface && continue
         d = _partdist(S, p)
         d < bd && ((best, bd) = (k, d))
     end
@@ -29,6 +63,7 @@ end
 _sdist(c::CompositeSurface, p::V3) = _sdist(_cpart(c, p), p)
 _normal_at(c::CompositeSurface, p::V3) = _normal_at(_cpart(c, p), p)
 _nurbspoints(c::CompositeSurface, lo::V3, hi::V3) = reduce(vcat, [_nurbspoints(S, lo, hi) for S in c.parts]; init = V3[])
+_nurbspoints(P::PipeSurface, lo::V3, hi::V3) = _tubepoints(P, lo, hi)
 _filletoffset(c::CompositeSurface, d) = CompositeSurface(Surface[_filletoffset(S, d) for S in c.parts])
 _inpatch(c::CompositeSurface, x::V3) = any(S -> _inpatch(S, x), c.parts)
 _gstep(c::CompositeSurface) = maximum(_gstep, c.parts)
@@ -61,7 +96,6 @@ function _chainfillet(s::Solid, chain::Vector{Coedge}, r::Float64)
     F1 = [face(e) for e in chain]                     # the faces on each side, edge by edge
     F2 = [face(reverse(e)) for e in chain]
     surf(fs) = (u = unique(f -> objectid(f.surface), fs); length(u) == 1 ? u[1].surface : CompositeSurface(Surface[f.surface for f in u]))
-    any(f -> f.surface isa PipeSurface, [F1; F2]) && throw(ArgumentError("can't round a chain of edges that runs along fillets yet"))
     S1, S2 = surf(F1), surf(F2)
     # a point of the first edge, and the edge's way there
     pts = _samples(s, chain[1], 64)
@@ -210,20 +244,33 @@ function _crossparam(Ci::Contact3, s::Solid, x::Coedge, sp::_Spine)
             w = clamp(_dot(_sub(y, a), d) / _dot(d, d), 0.0, 1.0)
             _norm(_sub(y, _add(a, _mul(d, w))))
         else
-            C = _circle(s, x)
-            _norm(_sub(y, _cpoint(C, _cangle(C, y))))
+            # (the nearest point of the edge's curve between its ends: samples, then golden
+            # section; the curve's own inverse may jump between branches)
+            K, u0, u1 = _curve(s, x)
+            f(u) = _norm(_sub(y, _eval(K, u)))
+            us = range(u0, u1; length = 33)
+            j = argmin(i -> f(us[i]), eachindex(us))
+            l, h = us[max(j - 1, 1)], us[min(j + 1, length(us))]
+            for _ in 1:60
+                m1, m2 = l + 0.382 * (h - l), l + 0.618 * (h - l)
+                f(m1) < f(m2) ? (h = m2) : (l = m1)
+            end
+            f((l + h) / 2)
         end
     end
     ts = range(sp.a, sp.b; length = 513)
     k = argmin(i -> dist(ts[i]), eachindex(ts))
-    lo, hi = ts[max(k - 1, 1)], ts[min(k + 1, length(ts))]
+    # (round a closed spine's start: the crossing may be next to it)
+    Δ = step(ts)
+    lo, hi = sp.closed ? (ts[k] - Δ, ts[k] + Δ) : (ts[max(k - 1, 1)], ts[min(k + 1, length(ts))])
     for _ in 1:80                                       # golden section
         m1, m2 = lo + 0.382 * (hi - lo), lo + 0.618 * (hi - lo)
         dist(m1) < dist(m2) ? (hi = m2) : (lo = m1)
     end
     t = (lo + hi) / 2
-    dist(t) <= 1e-6 * (1 + _norm(a)) || throw(ArgumentError("can't round this edge: the fillet doesn't cross an edge ending on it"))
-    t
+    # (the spine is interpolated: off by a little more where the faces' curvatures change)
+    dist(t) <= 1e-5 * (1 + _norm(a)) || throw(ArgumentError("can't round this edge: the fillet doesn't cross an edge ending on it"))
+    sp.closed ? sp.a + mod(t - sp.a, sp.b - sp.a) : t
 end
 
 # Round an open edge whose ends are on flat faces (a loft's edge from cap to cap): the tube

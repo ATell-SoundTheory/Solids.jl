@@ -31,14 +31,19 @@ function _Spine(C::K) where {K<:_Curve3}
     N = 512
     ts = collect(range(a, b; length = N + 1))
     closed && pop!(ts)
-    M = _SPINEFINE
+    # (more along the meet of composite surfaces: its curvature jumps where their parts meet,
+    # which the interpolation follows less closely)
+    M = _kinked(C) ? 4_SPINEFINE : _SPINEFINE
     fs = collect(range(a, b; length = M + 1))
     closed && pop!(fs)
     h = (b - a) / M
     hs = [_cpoint(C, t) for t in fs]
-    # derivatives by fourth-order differences of exact points (a quarter of the spacing)
+    # derivatives: a traced meet's exactly (differences would be off where its curvature
+    # jumps, as where a flat face runs into a rounded corner), others by fourth-order
+    # differences of exact points (a quarter of the spacing)
     δ = h / 4
-    hd = [_mul(_sub(_mul(_sub(_cpoint(C, t + δ), _cpoint(C, t - δ)), 8.0), _sub(_cpoint(C, t + 2δ), _cpoint(C, t - 2δ))), 1 / 12δ) for t in fs]
+    hd = C isa Traced3 ? [_cpointd(C, t)[2] for t in fs] :
+         [_mul(_sub(_mul(_sub(_cpoint(C, t + δ), _cpoint(C, t - δ)), 8.0), _sub(_cpoint(C, t + 2δ), _cpoint(C, t - 2δ))), 1 / 12δ) for t in fs]
     ps = hs[1:(M ÷ N):end]
     ds = hd[1:(M ÷ N):end]
     closed || (length(ps) == N + 1 || (ps = [ps; hs[end]]; ds = [ds; hd[end]]))
@@ -187,10 +192,16 @@ function _cangle(C::Contact3, p::V3)
     x = _unapply(C, p)
     C.dir * _spnear(C.sp, _sub(x, _mul(_normal_at(C.S, x), C.k)))
 end
+# (the spine's derivative as interpolated, exactly, and the face normal's along it by a
+# short difference: differences of the points over longer steps would smooth the spine's
+# interpolated pieces, and their integrals then miss the points' changes)
 function _cpointd(C::Contact3, s)
-    h = 1e-3 * _period(C.sp) / 2π
-    p1, m1, p2, m2 = _cpoint(C, s + h), _cpoint(C, s - h), _cpoint(C, s + 2h), _cpoint(C, s - 2h)
-    _cpoint(C, s), _mul(_sub(_mul(_sub(p1, m1), 8.0), _sub(p2, m2)), 1 / 12h)
+    t = C.dir * s
+    x, d, _ = _spd(C.sp, t)
+    h = 1e-6 * _period(C.sp) / 2π
+    n(τ) = _normal_at(C.S, _spt(C.sp, τ))
+    xd = _add(d, _mul(_sub(n(t + h), n(t - h)), C.k / 2h))
+    _apply(C, _add(x, _mul(_normal_at(C.S, x), C.k))), _mul(_matv(C.Q, xd), C.dir)
 end
 _crange(C::Contact3) = C.sp.closed ? (true, 0.0 + C.sp.a, C.sp.b) : (false, minmax(C.dir * C.sp.a, C.dir * C.sp.b)...)
 _oncurve(C::Contact3, p::V3, tol) = _norm(_sub(_cpoint(C, _cangle(C, p)), p)) <= tol
@@ -552,17 +563,32 @@ end
 # --- tube faces in their domain: loops, measures, meshes ---------------------------------------------
 
 function _loops2d(s::Solid, f::Face, S::PipeSurface)
-    [map(l) do e
-        pa, pb = s.vertices[e.a], s.vertices[e.b]
-        C = e.k == 0 ? nothing : s.circles[abs(e.k)]
-        if C isa Union{Traced3,Contact3,Nurbs3,OffsetCurve3}
-            t0 = _cangle(C, pa)
-            _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
-        else
-            # straight in the domain: the cross sections (u constant)
-            _seg(_pipe2d(S, pa), _pipe2d(S, pb))
+    map(f.loops) do l
+        pcs = map(l) do e
+            pa, pb = s.vertices[e.a], s.vertices[e.b]
+            C = e.k == 0 ? nothing : s.circles[abs(e.k)]
+            if C isa Union{Traced3,Contact3,Nurbs3,OffsetCurve3}
+                t0 = _cangle(C, pa)
+                _genpiece(_tr2(S, C), t0, t0 + sign(e.k) * _sweep(s, e))
+            else
+                # straight in the domain: the cross sections (u constant)
+                _seg(_pipe2d(S, pa), _pipe2d(S, pb))
+            end
         end
-    end for l in f.loops]
+        # (a cross section's ends where the curves along the tube put them: a point's place
+        # along the spine, by its nearest spine point, is ill-conditioned where the spine's
+        # interpolation tilts a little, as where a flat face runs into a rounded corner)
+        n = length(pcs)
+        for i in 1:n
+            p = pcs[i]
+            _isgen(p) && continue
+            prev, next = pcs[mod1(i - 1, n)], pcs[mod1(i + 1, n)]
+            a = _isgen(prev) ? prev.b : p.a
+            b = _isgen(next) ? next.a : p.b
+            pcs[i] = _seg(a, b)
+        end
+        pcs
+    end
 end
 
 # the domain map's Jacobian |P_u × P_v| and the space point and outward normal at (u, v)
@@ -581,19 +607,28 @@ end
 # in v at u (so that what depends on u alone is computed once).
 # (fixed composite rules: the integrands are smooth, 4 panels across the band and 128 per
 # turn of a curve's parameter along it are well below 1e-10)
-function _pipegreen(F, lps)
+function _pipegreen(F, lps; ustep = Inf)
     H(u, v) = (f = F(u); v * _gaussn(w -> f(w * v), 0.0, 1.0, 4))
     -sum(lps; init = 0.0) do l
         sum(l; init = 0.0) do p
             if _isgen(p)
-                return p.φ * _gaussn(0.0, 1.0, max(8, ceil(Int, 128 * abs(p.φ) / 2π))) do t
-                    τ = _tof(p, t)
-                    x = _q(p.g, τ)
-                    H(x[1], x[2]) * _dq(p.g, τ)[1]
+                f(t) = (τ = _tof(p, t); x = _q(p.g, τ); H(x[1], x[2]) * _dq(p.g, τ)[1])
+                C = p.g isa _Tr2 ? p.g.C : nothing
+                if C isa Contact3 && _kinked(C.sp)
+                    # (a contact curve's speed changes at its spine's interpolated pieces:
+                    # panels from knot to knot, of four pieces)
+                    h = 4 * (C.sp.b - C.sp.a) / (length(C.sp.hs) - (C.sp.closed ? 0 : 1))
+                    τ0 = _tof(p, 0.0)
+                    lo, hi = minmax(C.dir * τ0, C.dir * _tof(p, 1.0))
+                    ts = sort!([0.0; 1.0; [(C.dir * (C.sp.a + k * h) - τ0) / p.φ for k in ceil(Int, (lo - C.sp.a) / h):floor(Int, (hi - C.sp.a) / h)]])
+                    return p.φ * sum(i -> ts[i+1] - ts[i] > 1e-12 ? _gauss(f, ts[i], ts[i+1]) : 0.0, 1:length(ts)-1)
                 end
+                return p.φ * _gaussn(f, 0.0, 1.0, max(8, ceil(Int, 128 * abs(p.φ) / 2π)))
             end
             du = p.b[1] - p.a[1]
-            du == 0 ? 0.0 : du * _gaussn(t -> H(p.a[1] + t * du, p.a[2] + t * (p.b[2] - p.a[2])), 0.0, 1.0, 8)
+            # (along u, panels no longer than the spine's samples: its parameter's speed
+            # varies along it, e.g. from straight runs into the turns of a rounded corner)
+            du == 0 ? 0.0 : du * _gaussn(t -> H(p.a[1] + t * du, p.a[2] + t * (p.b[2] - p.a[2])), 0.0, 1.0, max(8, min(4096, ceil(Int, abs(du) / ustep))))
         end
     end
 end
@@ -616,11 +651,17 @@ function _pjacat(S::PipeSurface, u)
         _pworld(S, x), _matv(S.Q, _cross(pu, pv))
     end
 end
-_facearea(s::Solid, f::Face, S::PipeSurface) = (lps = _loops2d(s, f); _pipesign(S, lps) * _pipegreen(u -> (J = _pjacat(S, u); v -> _norm(J(v)[2])), lps))
+# (the spacing of the spine's interpolated pieces in the domain's u, where that matters:
+# along the meet of composite surfaces, whose curvature jumps where their parts meet; other
+# spines are smooth enough for the rules per turn)
+_kinked(C) = C isa Traced3 && (C.S1 isa CompositeSurface || C.S2 isa CompositeSurface)
+_kinked(sp::_Spine) = _kinked(sp.C)
+_pustep(S::PipeSurface) = _kinked(S.sp) ? S.ρ * (S.sp.b - S.sp.a) / _SPINEFINE : Inf
+_facearea(s::Solid, f::Face, S::PipeSurface) = (lps = _loops2d(s, f); _pipesign(S, lps) * _pipegreen(u -> (J = _pjacat(S, u); v -> _norm(J(v)[2])), lps; ustep = _pustep(S)))
 function _facevolume(s::Solid, f::Face, S::PipeSurface)
     lps = _loops2d(s, f)
     σ = _pipesign(S, lps)
-    σ * _pipegreen(u -> (J = _pjacat(S, u); v -> (xn = J(v); σ * _dot(xn[1], xn[2]))), lps) / 3
+    σ * _pipegreen(u -> (J = _pjacat(S, u); v -> (xn = J(v); σ * _dot(xn[1], xn[2]))), lps; ustep = _pustep(S)) / 3
 end
 
 # vertical strips of the domain between the boundary pieces, as on surfaces of revolution

@@ -848,6 +848,17 @@ end
     @test volume(fillet(vase, ["end|side:1", "end|side:2"], 0.2)) ≈ volume(top)
     both = fillet(top, "side:1|start", 0.3)
     @test isvalid(both) && count(f -> f.name == "fillet", both.faces) == 4 && volume(both) < volume(top)
+    # a rim along fillets of the edges up the sides (rounded first): the ball rolls over
+    # their tubes too, round the corners; a square's by Pappus (the spandrel r²(1 - π/4) along
+    # the straight runs, and swept round each corner at 2 - k r from its axis)
+    pz = loft([(sq(20), nothing), (sq(20), up(60))])
+    vz = fillet(pz, ["side:1|side:2", "side:2|side:3", "side:3|side:4", "side:1|side:4"], 2.0)
+    rz = fillet(vz, "end|side:1", 1.0)
+    @test isvalid(rz) && count(f -> f.name == "fillet", rz.faces) == 12 &&
+          isapprox(volume(vz) - volume(rz), (1 - π / 4) * (4 * 36 + 2π * (2 - (10 - 3π) / (3 * (4 - π)))); rtol = 2e-4)
+    vt = fillet(twisted, ["side:1|side:2", "side:2|side:3", "side:3|side:4", "side:1|side:4"], 0.2)
+    rt = fillet(vt, "end|side:1", 0.1)
+    @test isvalid(rt) && count(f -> f.name == "fillet", rt.faces) == 12 && 0 < volume(vt) - volume(rt) < 2 * 0.1^2 * 4 * 2.4
     # rims bevelled by a ring lofted round them: a cylinder's exactly (Pappus: the section
     # d²/2 at radius 2 - d/3), the vase's top to the chord tolerance (its section by its
     # meridian: the cap, the curve and the chord), a rim that starts partway round its loop

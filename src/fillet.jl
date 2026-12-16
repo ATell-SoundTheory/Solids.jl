@@ -16,7 +16,7 @@ holes and bosses, and the edges of turned parts). Closed edges where curved face
 branch pipe on a pipe, a cross hole) are rounded by a ball rolling along both faces: a tube
 about the curve its centre runs on (see `PipeSurface`), and so are the edges of lofts' faces
 along the smooth closed chain an edge is in (a loft's rim, the edge where a boss meets its
-side), or an open edge from one flat face to another (a loft's edge from cap to cap: the
+side, a rim running along fillets of the edges up the sides, rounded before), or an open edge from one flat face to another (a loft's edge from cap to cap: the
 tube is cut off by their planes). Edges of lofts' faces, and closed edges where curved
 faces cross, are bevelled by a tool lofted through sections square to them (a ring round a
 closed chain), taken away at outside edges and added at inside ones (cut off by the flat
