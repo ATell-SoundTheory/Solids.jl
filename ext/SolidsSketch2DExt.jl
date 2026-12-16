@@ -29,11 +29,11 @@ Solids.sweep(p::Profile, path::AbstractVector; kw...) = sweep(_pieces(p), path; 
 Solids.sweep(r::Region, path::AbstractVector; kw...) = sweep(_pieces(r.outer), path; holes = [_pieces(h) for h in r.holes], tags = _tags(r), kw...)
 Solids.sweep(s::Sketch, path::AbstractVector; kw...) = reduce(∪, (sweep(r, path; kw...) for r in _regions(s)))
 
-function Solids._sketchloop(s::Sketch)
+function Solids._sketchloops(s::Sketch)
     rs = _regions(s)
     length(rs) == 1 || throw(ArgumentError("a loft's profile sketch must have one closed region"))
-    isempty(rs[1].holes) || throw(ArgumentError("a loft's profile can't have holes yet"))
-    _pieces(rs[1].outer)
+    _pieces(rs[1].outer), [_pieces(h) for h in rs[1].holes]
 end
+Solids._sketchloop(s::Sketch) = Solids._sketchloops(s)[1]
 
 end

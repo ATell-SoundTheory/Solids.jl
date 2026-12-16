@@ -773,6 +773,13 @@ end
     @test isvalid(gd) && length(along) == 8 && all(((a, b),) -> abs(mod(atan(b[2], b[1]) - atan(a[2], a[1]) + π, 2π) - π) < 1e-9, along)
     hyp = loft([([circle2d((0, 0), 10)], nothing), ([circle2d((0, 0), 10)], up(30))]; guides = [[(10.0, 0.0, 0.0), (0.0, 10.0, 30.0)]])
     @test isvalid(hyp) && volume(hyp) ≈ 2000π
+    # holes: lofted on their own, the caps with holes (a tube; outer minus hole)
+    tube = loft([([circle2d((0, 0), 20)], nothing, [[circle2d((0, 0), 10)]]), ([circle2d((0, 0), 20)], up(40), [[circle2d((0, 0), 10)]])])
+    @test isvalid(tube) && volume(tube) ≈ π * 300 * 40 && count(f -> startswith(f.name, "hole1:side"), tube.faces) == 2
+    cwsq(a) = reverse([segment2d(p.b, p.a) for p in sq(a)])
+    hollow = loft([(sq(20), nothing, [[circle2d((0, 0), 8)]]), ([circle2d((0, 0), 22)], up(40), [cwsq(6)])])
+    @test isvalid(hollow) && volume(hollow) ≈ volume(loft([(sq(20), nothing), ([circle2d((0, 0), 22)], up(40))])) - volume(loft([([circle2d((0, 0), 8)], nothing), (sq(6), up(40))]))
+    @test_throws "same number of holes" loft([(sq(20), nothing, [[circle2d((0, 0), 8)]]), (sq(20), up(40))])
     # rails: one scales whole sections (a solid of revolution with the rail as its outline)
     rail = [(:arc, (-10.0, 0.0, 15.0), (0.0, -1.0, 0.0), (10.0, 0.0, 0.0), acos(0.28))]
     bowl = loft([([circle2d((0, 0), 10)], nothing), ([circle2d((0, 0), 10)], up(30))]; rails = [rail])

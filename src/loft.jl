@@ -5,7 +5,9 @@
     loft(sections; guides = [], rails = []) -> Solid
 
 The solid through closed profiles, each a pair `(pieces, at)` of segments and arcs (as for
-[`extrude`](@ref)) in the `xy` plane of the PGA3D motor `at`, in order. The profiles are
+[`extrude`](@ref)) in the `xy` plane of the PGA3D motor `at`, in order, or `(pieces, at,
+holes)` with loops inside it: every profile the same number, each hole lofted through the
+nearest holes of the others (its sides named `hole1:side:k` and so on). The profiles are
 matched piece to piece: each turning as the one before it does and starting where they
 correspond, all split at each other's corners (by fractions of their lengths). Two
 profiles are joined by ruled faces (straight between them); more by smooth faces through
@@ -26,16 +28,43 @@ profiles exactly and along the rails within a small fraction of their size.
 """
 function loft(sections::AbstractVector; guides = [], rails = [])
     length(sections) >= 2 || throw(ArgumentError("a loft needs two profiles or more"))
-    # (a whole circle as two halves: patches that close on themselves would need a periodic
-    # domain)
-    halves(pcs) = length(pcs) == 1 && _isarc(pcs[1]) && abs(pcs[1].φ) >= 2π - 1e-9 ?
-                  (p = pcs[1]; θ = atan(p.a[2] - p.c[2], p.a[1] - p.c[1]); [_arcpiece(p.c, p.r, θ, p.φ / 2), _arcpiece(p.c, p.r, θ + p.φ / 2, p.φ / 2)]) : pcs
-    profs = [([p for p in pcs], at === nothing ? PGA.translation(0.0, 0.0, 0.0) : at) for (pcs, at) in sections]
+    at0(at) = at === nothing ? PGA.translation(0.0, 0.0, 0.0) : at
+    profs = [([p for p in sec[1]], at0(sec[2])) for sec in sections]
+    holes = [length(sec) >= 3 ? [collect(h) for h in sec[3]] : Vector{Piece}[] for sec in sections]
+    all(h -> length(h) == length(holes[1]), holes) || throw(ArgumentError("every profile needs the same number of holes"))
     # rails: where each meets the profiles' planes (guides there)
     rl = [_rail(r, profs, k) for (k, r) in enumerate(rails)]
     names = [["guide $k" for k in eachindex(guides)]; ["rail $k" for k in eachindex(rl)]]
     guides = [collect(guides); [r.points for r in rl]]
     profs = isempty(guides) ? _matchprofiles(profs) : _guidedprofiles(profs, guides; names)
+    verts = V3[]
+    curves = _Curve3[]
+    faces = Face[]
+    E1, EN, n1, nN = _loftsides!(verts, curves, faces, profs, rl, "side", false)
+    # each hole lofted on its own (matched to the nearest hole of the profile before), its
+    # sides facing into it
+    holeloops = map(enumerate(_holechains(holes, profs))) do (h, chain)
+        hp = _matchprofiles([(chain[j], profs[j][2]) for j in eachindex(profs)])
+        e1, en, _, _ = _loftsides!(verts, curves, faces, hp, [], "hole$h:side", true)
+        e1, en
+    end
+    push!(faces, Face(PlaneSurface(_plane(n1, verts[E1[1].a])), Vector{Coedge}[reverse!([reverse(e) for e in E1]), (h[1] for h in holeloops)...], "start"))
+    push!(faces, Face(PlaneSurface(_plane(nN, verts[EN[1].a])), Vector{Coedge}[EN, (reverse!([reverse(e) for e in h[2]]) for h in holeloops)...], "end"))
+    s = Solid(verts, curves, faces)
+    problems = check(s)
+    isempty(problems) || throw(ArgumentError("can't loft these profiles: " * join(first(problems, 3), "; ")))
+    volume(s) > 0 || throw(ArgumentError("can't loft these profiles (the sides cross)"))
+    s
+end
+
+# The sides of a loft through matched profiles (one loop each), added to the faces: the edges
+# of the first and last profiles and the caps' outward normals. `flip`: the sides of a hole
+# (facing into it, their edges the other way round in the caps).
+function _loftsides!(verts, curves, faces, profs, rl, name, flip::Bool)
+    # (a whole circle as two halves: patches that close on themselves would need a periodic
+    # domain)
+    halves(pcs) = length(pcs) == 1 && _isarc(pcs[1]) && abs(pcs[1].φ) >= 2π - 1e-9 ?
+                  (p = pcs[1]; θ = atan(p.a[2] - p.c[2], p.a[1] - p.c[1]); [_arcpiece(p.c, p.r, θ, p.φ / 2), _arcpiece(p.c, p.r, θ + p.φ / 2, p.φ / 2)]) : pcs
     profs = [(halves(pcs), at) for (pcs, at) in profs]
     N = length(profs)
     n = length(profs[1][1])
@@ -63,9 +92,7 @@ function loft(sections::AbstractVector; guides = [], rails = [])
     vs = [0.0; cumsum([_norm(_sub(cs[k+1], cs[k])) for k in 1:N-1])]
     vs ./= vs[end]
     V, Vinv = _interpknots(vs, q)
-    verts = V3[]
     vid(x) = (k = findfirst(y -> _norm(_sub(x, y)) <= 1e-9 * (1 + _norm(x)), verts); k === nothing ? (push!(verts, x); length(verts)) : k)
-    curves = _Curve3[]
     # a profile's piece as an edge (a line, or an arc counterclockwise about its normal)
     function edge(pr, p)
         M = pr[2]
@@ -115,24 +142,33 @@ function loft(sections::AbstractVector; guides = [], rails = [])
         push!(curves, Nurbs3(q, V, S.P[1, :], S.W[1, :], 1))
         Coedge(a, b, length(curves))
     end
-    faces = Face[]
     for k in 1:n
         e1, e2 = E1[k], EN[k]
         loop = [e1, reverse(along[mod1(k + 1, n)]), reverse(e2), along[k]]
         loop[2] = Coedge(e1.b, e2.b, along[mod1(k + 1, n)].k)
         loop[4] = Coedge(e2.a, e1.a, -along[k].k)
-        push!(faces, Face(patches[k], [loop], "side:$k"))
+        push!(faces, flip ? Face(_flip(patches[k]), [reverse!([reverse(e) for e in loop])], "$name:$k") : Face(patches[k], [loop], "$name:$k"))
     end
     n1, nN = _dir(profs[1][2], (0.0, 0.0, 1.0)), _dir(profs[N][2], (0.0, 0.0, 1.0))
     _dot(n1, D) > 0 && (n1 = _mul(n1, -1.0))
     _dot(nN, _sub(cs[N], cs[N-1])) < 0 && (nN = _mul(nN, -1.0))
-    push!(faces, Face(PlaneSurface(_plane(n1, verts[E1[1].a])), [reverse!([reverse(e) for e in E1])], "start"))
-    push!(faces, Face(PlaneSurface(_plane(nN, verts[EN[1].a])), [EN], "end"))
-    s = Solid(verts, curves, faces)
-    problems = check(s)
-    isempty(problems) || throw(ArgumentError("can't loft these profiles: " * join(first(problems, 3), "; ")))
-    volume(s) > 0 || throw(ArgumentError("can't loft these profiles (the sides cross)"))
-    s
+    E1, EN, n1, nN
+end
+# the holes of the profiles as chains through them: each to the nearest hole (by centre) of
+# the next profile
+function _holechains(holes, profs)
+    cen(pcs, M) = _mul(reduce(_add, (_move(M, (q[1], q[2], 0.0)) for p in pcs for q in (_at(p, 0.0), _at(p, 0.5)))), 1 / (2length(pcs)))
+    chains = [[h] for h in holes[1]]
+    for j in 2:length(profs)
+        left = collect(eachindex(holes[j]))
+        for ch in chains
+            c = cen(ch[end], profs[j-1][2])
+            k = argmin(i -> _norm(_sub(cen(holes[j][i], profs[j][2]), c)), left)
+            push!(ch, holes[j][k])
+            deleteat!(left, findfirst(==(k), left))
+        end
+    end
+    chains
 end
 
 # --- rails ---------------------------------------------------------------------------------------
@@ -456,9 +492,10 @@ function _subpiece(p::Piece, t0, t1)
     _arcpiece(p.c, p.r, θa + p.φ * t0, p.φ * (t1 - t0))
 end
 
-# a sketch's profile for lofting: its one closed region's outer loop (in the Sketch2D
-# extension)
+# a sketch's profile for lofting: its one closed region's outer loop, and with its holes (in
+# the Sketch2D extension)
 function _sketchloop end
+function _sketchloops end
 
 # the signed area of a closed 2D loop of pieces (positive counterclockwise)
 _area2(pcs) = sum(pcs; init = 0.0) do p
