@@ -22,7 +22,9 @@ _res(n, tol) = tol > 0 ? _Res(n, tol) : n
 _turns(n::Integer, r) = n
 function _turns(R::_Res, r)
     (isfinite(r) && r > R.tol / 2) || return R.n
-    clamp(ceil(Int, π / acos(1 - R.tol / r)), R.n, 4096)
+    # (all but straight: no more steps than the turn's)
+    a = acos(1 - R.tol / r)
+    a > 0 ? clamp(ceil(Int, min(π / a, 4096.0)), R.n, 4096) : R.n
 end
 # a radius of curvature of a curve, from circles through its samples (the smallest)
 function _curvrad(f, a = 0.0, b = 1.0; k = 16)
@@ -113,7 +115,7 @@ end
 # (and into rows where the meridian curves); triangles collapsed at an apex are dropped
 function _revmesh!(tris, ix, S::_RevSurface, lps, n)
     # pieces monotone in u, so that each crosses a vertical line at most once
-    pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : (p,))]
+    pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : Piece[p])]
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
     # steps for the largest radius of the face
     ρ = n isa _Res ? maximum(_meridian(S, v)[1] for p in pieces for v in (p.a[2], p.b[2], _at(p, 0.5)[2])) : Inf

@@ -630,7 +630,7 @@ end
 # strips of a domain at steps su (across u), cut into quads between the boundary pieces (in
 # steps of at most sv), mapped by P; flipped where the domain's normal points in
 function _stripmesh!(tris, ix, lps, Pm, su, sv, flip)
-    pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : (p,))]
+    pieces = [m for p in reduce(vcat, lps) for m in (_isgen(p) ? _gmonotone(p, 1) : Piece[p])]
     lo, hi = extrema(u for p in pieces for u in (p.a[1], p.b[1]))
     us = sort!(unique!([[u for p in pieces for u in (p.a[1], p.b[1])]; collect(range(lo, hi; length = max(2, ceil(Int, (hi - lo) / su) + 1)))]))
     # (a curved piece steep in the domain, as a tube's end cut by a plane, needs breaks along

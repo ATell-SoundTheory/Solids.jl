@@ -432,7 +432,11 @@ end
 # derivative vanishes (sign changes on a fine sampling, refined by bisection).
 function _gmonotone(p::Piece, k::Int)
     N = max(64, ceil(Int, abs(p.φ) * 64))
-    d(s) = _dq(p.g, _tof(p, s))[k] * sign(p.φ)
+    # (a derivative within rounding of nought is nought: a piece square to the axis, as a
+    # loft's seam in its patch's domain, has noise there, not turns)
+    dd(s) = _dq(p.g, _tof(p, s))
+    ε = 1e-9 * maximum(i -> _norm(dd(i / 16)), 0:16)
+    d(s) = (x = dd(s)[k] * sign(p.φ); abs(x) <= ε ? 0.0 : x)
     cuts = Float64[]
     prev = d(0.0)
     for i in 1:N
@@ -452,10 +456,10 @@ function _gmonotone(p::Piece, k::Int)
         end
         prev = cur
     end
-    isempty(cuts) && return (p,)
+    isempty(cuts) && return Piece[p]
     ts = [0.0; cuts; 1.0]
     ends = [p.a; [_at(p, t) for t in ts[2:end-1]]; p.b]
-    Tuple(_subtrig(p, ends[i], ends[i+1], ts[i], ts[i+1]) for i in 1:length(ts)-1)
+    Piece[_subtrig(p, ends[i], ends[i+1], ts[i], ts[i+1]) for i in 1:length(ts)-1]
 end
 
 # parameter of a point on a piece, in [0, 1]

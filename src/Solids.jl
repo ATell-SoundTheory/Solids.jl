@@ -44,5 +44,6 @@ include("mesh.jl")
 include("model.jl")
 include("step.jl")
 include("shell.jl")
+include("precompile.jl")
 
 end

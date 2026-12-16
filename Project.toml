@@ -6,21 +6,23 @@ version = "0.1.0-DEV"
 [deps]
 CliffordGeometry = "b654d772-39b8-4824-a9e5-f8dff7cd422e"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 
 [weakdeps]
 Sketch2D = "b7d20295-e3db-4c17-b573-870d54b8160c"
-
-[extensions]
-SolidsSketch2DExt = "Sketch2D"
 
 [sources]
 CliffordGeometry = {url = "https://github.com/ATell-SoundTheory/CliffordGeometry.jl"}
 Constructions = {url = "https://github.com/ATell-SoundTheory/Constructions.jl"}
 Sketch2D = {url = "https://github.com/ATell-SoundTheory/Sketch2D.jl"}
 
+[extensions]
+SolidsSketch2DExt = "Sketch2D"
+
 [compat]
 CliffordGeometry = "0.1"
 LinearAlgebra = "1"
+PrecompileTools = "1"
 Sketch2D = "0.1"
 julia = "1.10"
 
