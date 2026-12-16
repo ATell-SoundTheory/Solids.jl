@@ -765,6 +765,17 @@ end
     tr = loft([(rect, nothing), ([circle2d((0, 0), 20)], up(40))])
     @test sort([round.((v[1], v[2]); digits = 9) for v in rr.vertices]) == sort([round.((v[1], v[2]); digits = 9) for v in tr.vertices])
     @test isapprox(volume(rr), volume(tr); rtol = 1e-5)
+    # guides: points joined exactly; a quarter turn between circles makes a hyperboloid
+    cs = [(25.0, -12.0), (25.0, 12.0), (-25.0, 12.0), (-25.0, -12.0)]
+    oncircle(c) = (θ = atan(c[2], c[1]); (20cos(θ), 20sin(θ), 0.0))
+    gd = loft([([circle2d((0, 0), 20)], nothing), (rect, up(40))]; guides = [[oncircle(c), (c[1], c[2], 40.0)] for c in cs])
+    along = [(gd.vertices[e.a], gd.vertices[e.b]) for f in gd.faces for l in f.loops for e in l if e.k == 0 && abs(gd.vertices[e.a][3] - gd.vertices[e.b][3]) > 1]
+    @test isvalid(gd) && length(along) == 8 && all(((a, b),) -> abs(mod(atan(b[2], b[1]) - atan(a[2], a[1]) + π, 2π) - π) < 1e-9, along)
+    hyp = loft([([circle2d((0, 0), 10)], nothing), ([circle2d((0, 0), 10)], up(30))]; guides = [[(10.0, 0.0, 0.0), (0.0, 10.0, 30.0)]])
+    @test isvalid(hyp) && volume(hyp) ≈ 2000π
+    @test_throws "isn't on profile 1" loft([([circle2d((0, 0), 10)], nothing), ([circle2d((0, 0), 10)], up(30))]; guides = [[(10.0, 1.0, 0.0), (0.0, 10.0, 30.0)]])
+    @test_throws "same order" loft([([circle2d((0, 0), 20)], nothing), (rect, up(40))];
+                                   guides = [[oncircle(cs[1]), (25.0, -12.0, 40.0)], [oncircle(cs[2]), (-25.0, 12.0, 40.0)], [oncircle(cs[3]), (25.0, 12.0, 40.0)]])
     # smooth through three circles: a surface of revolution whose radius is the quadratic
     # through 2, 3, 1 (2 + 5v − 6v², z = 10v), passing through the middle circle
     vase = loft([([circle2d((0, 0), 2)], nothing), ([circle2d((0, 0), 3)], up(5)), ([circle2d((0, 0), 1)], up(10))])

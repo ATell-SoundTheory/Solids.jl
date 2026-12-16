@@ -2,7 +2,7 @@
 # profiles' pieces (stage 1: ruled between two profiles with the same number of pieces).
 
 """
-    loft(sections) -> Solid
+    loft(sections; guides = []) -> Solid
 
 The solid through closed profiles, each a pair `(pieces, at)` of segments and arcs (as for
 [`extrude`](@ref)) in the `xy` plane of the PGA3D motor `at`, in order. The profiles are
@@ -11,15 +11,20 @@ correspond, all split at each other's corners (by fractions of their lengths). T
 profiles are joined by ruled faces (straight between them); more by smooth faces through
 all of them (cubic between them, quadratic through three). The profiles' pieces are exact.
 The faces are named `start`, `end` (the first and last profiles) and `side:k`.
+
+`guides` pin the correspondence: each a list of points in space, one on each profile (in
+the profiles' order), that are joined. The profiles then start at the first guide and are
+matched by fractions of length between consecutive guides only; the guides must come in the
+same order around every profile.
 """
-function loft(sections::AbstractVector)
+function loft(sections::AbstractVector; guides = [])
     length(sections) >= 2 || throw(ArgumentError("a loft needs two profiles or more"))
     # (a whole circle as two halves: patches that close on themselves would need a periodic
     # domain)
     halves(pcs) = length(pcs) == 1 && _isarc(pcs[1]) && abs(pcs[1].φ) >= 2π - 1e-9 ?
                   (p = pcs[1]; θ = atan(p.a[2] - p.c[2], p.a[1] - p.c[1]); [_arcpiece(p.c, p.r, θ, p.φ / 2), _arcpiece(p.c, p.r, θ + p.φ / 2, p.φ / 2)]) : pcs
     profs = [([p for p in pcs], at === nothing ? PGA.translation(0.0, 0.0, 0.0) : at) for (pcs, at) in sections]
-    profs = _matchprofiles(profs)
+    profs = isempty(guides) ? _matchprofiles(profs) : _guidedprofiles(profs, guides)
     profs = [(halves(pcs), at) for (pcs, at) in profs]
     N = length(profs)
     n = length(profs[1][1])
@@ -153,13 +158,14 @@ function _aim(pr, d::V3)
     hypot(x, y) < 1e-12 && return pr
     ([_arcpiece(p.c, p.r, atan(y, x), p.φ)], M)
 end
-# p2 matched to p1: turning the same way, starting where it fits best
-function _matchto(p1, p2)
+# p2 matched to p1: turning the same way, starting where it fits best (or where it starts)
+function _matchto(p1, p2; start = true)
     W(M, q) = _move(M, (q[1], q[2], 0.0))
     D = _sub(_lcen(p2), _lcen(p1))
     turning(pr) = sign(_dot(_dir(pr[2], (0.0, 0.0, 1.0)), D)) * sign(_area2(pr[1]))
     rev(pcs) = [Piece(p.b, p.a, p.c, p.r, -p.φ) for p in reverse(pcs)]
     turning(p2) == turning(p1) || (p2 = (rev(p2[1]), p2[2]))
+    start || return p2
     # a whole circle starts the way the other profile's start lies from its centre
     _whole(p2) && return _aim(p2, _sub(W(p1[2], p1[1][1].a), _lcen(p1)))
     # (the start of p2 whose points at the same fractions of length are nearest)
@@ -167,6 +173,83 @@ function _matchto(p1, p2)
     q1 = pts(p1, 0)
     k = argmin(k -> sum(_norm(_sub(a, b)) for (a, b) in zip(q1, pts(p2, k))), 0:length(p2[1])-1)
     (circshift(p2[1], -k), p2[2])
+end
+# profiles turned as the first turns and split at guides (points in space, one on each
+# profile), then between guides at each other's corners (by fractions of length there)
+function _guidedprofiles(profs, guides)
+    N = length(profs)
+    G = [collect(g) for g in guides]
+    all(g -> length(g) == N, G) || throw(ArgumentError("each guide needs one point on each of the $N profiles"))
+    profs = copy(profs)
+    for k in 2:N
+        profs[k] = _matchto(profs[k-1], profs[k]; start = false)
+    end
+    # each guide's place along each profile (arc length from its start)
+    pos = [_alongloop(profs[j], G[k][j], k, j) for j in 1:N, k in eachindex(G)]
+    Ls = [sum(_plen, pr[1]) for pr in profs]
+    order = sortperm(pos[1, :])
+    for j in 2:N
+        rel = [mod(pos[j, k] - pos[j, order[1]], Ls[j]) for k in order]
+        issorted(rel) && allunique(round.(rel; digits = 9)) || throw(ArgumentError("the guides must come in the same order around every profile"))
+    end
+    out = []
+    # the stretches between consecutive guides (each profile's, as fractions of its length
+    # from the first guide), and the corners in them
+    rels = [[mod(pos[j, k] - pos[j, order[1]], Ls[j]) / Ls[j] for k in order] for j in 1:N]
+    starts = [[r; 1.0] for r in rels]
+    loops = map(1:N) do j
+        # (a whole circle starts there instead: its own start is no corner)
+        if _whole(profs[j])
+            p = profs[j][1][1]
+            θa = atan(p.a[2] - p.c[2], p.a[1] - p.c[1])
+            return [_arcpiece(p.c, p.r, θa + sign(p.φ) * pos[j, order[1]] / p.r, p.φ)]
+        end
+        pcs = _splitat(profs[j][1], [pos[j, order[1]] / Ls[j]])
+        # start at the first guide
+        acc = cumsum([0.0; [_plen(p) for p in pcs]])
+        i0 = findfirst(a -> abs(a - pos[j, order[1]]) <= 1e-9 * Ls[j], acc)
+        i0 === nothing && (i0 = 1)
+        circshift(pcs, -(mod(i0 - 1, length(pcs))))
+    end
+    local_fracs = map(1:length(order)) do i
+        us = Float64[0.0]
+        for j in 1:N
+            a, b = starts[j][i], starts[j][i+1]
+            for f in _fractions(loops[j])
+                a + 1e-12 < f < b - 1e-12 && push!(us, (f - a) / (b - a))
+            end
+        end
+        sort!(unique!(round.(us; digits = 12)))
+    end
+    for j in 1:N
+        fr = [starts[j][i] + u * (starts[j][i+1] - starts[j][i]) for i in eachindex(order) for u in local_fracs[i]]
+        push!(out, (_splitat(loops[j], fr), profs[j][2]))
+    end
+    out
+end
+# where a point in space lies along a profile (arc length from its start)
+function _alongloop(pr, x, k, j)
+    pcs, M = pr
+    o, ex, ey, ez = _move(M, (0.0, 0.0, 0.0)), _dir(M, (1.0, 0.0, 0.0)), _dir(M, (0.0, 1.0, 0.0)), _dir(M, (0.0, 0.0, 1.0))
+    d = _sub(x, o)
+    q = (_dot(d, ex), _dot(d, ey))
+    L = sum(_plen, pcs)
+    best, at, acc = Inf, 0.0, 0.0
+    for p in pcs
+        t = if _isarc(p)
+            θa = atan(p.a[2] - p.c[2], p.a[1] - p.c[1])
+            clamp(mod(sign(p.φ) * (atan(q[2] - p.c[2], q[1] - p.c[1]) - θa), 2π) / abs(p.φ), 0.0, 1.0)
+        else
+            v = _sub(p.b, p.a)
+            clamp(_dot(_sub(q, p.a), v) / _dot(v, v), 0.0, 1.0)
+        end
+        dist = _norm(_sub(_at(p, t), q))
+        dist < best && ((best, at) = (dist, acc + t * _plen(p)))
+        acc += _plen(p)
+    end
+    tol = 1e-6 * max(1.0, L)
+    (best <= tol && abs(_dot(d, ez)) <= tol) || throw(ArgumentError("point $j of guide $k isn't on profile $j"))
+    mod(at, L)
 end
 _plen(p::Piece) = _isarc(p) ? p.r * abs(p.φ) : _norm(_sub(p.b, p.a))
 # where a loop's pieces start, as fractions of its length
